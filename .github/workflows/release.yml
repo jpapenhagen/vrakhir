@@ -28,7 +28,7 @@ jobs:
           - os: ubuntu-24.04-arm
             target: linux-arm64
             blood_cpu: generic
-          - os: macos-15
+          - os: macos-latest
             target: macos-arm64
             blood_cpu: ""
 
