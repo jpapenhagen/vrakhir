@@ -2051,7 +2051,7 @@ priv fn collapse_dot_segments(raw_path: str) -> str {
         }
         if part == ".." {
             if !segs.is_empty() {
-                let _ = segs.pop() catch { NotFound => "" }
+                let _popped: Option<str> = try segs.pop()
             }
             continue
         }
