@@ -290,3 +290,40 @@ test "cli_subcommand_help_flags_exit_zero" {
         }
     }
 }
+
+test "cli_compact_diff_caps_large_fixed_and_regressed_lists" {
+    let many_fixed: Vec<str> = []
+    let many_regressed: Vec<str> = []
+    for i in 0..14 {
+        many_fixed.push("check-fixed-$i")
+    }
+    for i in 0..12 {
+        many_regressed.push("check-reg-$i")
+    }
+    let diff = RunDiff {
+        target: "https://example.com",
+        from_run_id: 1,
+        to_run_id: 2,
+        from_recorded_at: "2026-01-01T00:00:00Z",
+        to_recorded_at: "2026-01-02T00:00:00Z",
+        from_note: "",
+        to_note: "",
+        seo_delta: 10,
+        readability_delta: 5,
+        aeo_delta: 5,
+        errors_delta: -2,
+        warnings_delta: 0,
+        good_delta: 2,
+        fixed_checks: move many_fixed,
+        regressed_checks: move many_regressed,
+    }
+    let compact = format_diff(diff, "compact")
+    assert(compact.contains("check-fixed-9, ... (+4 more)"))
+    assert(!compact.contains("check-fixed-10"))
+    assert(compact.contains("check-reg-9, ... (+2 more)"))
+    assert(!compact.contains("check-reg-10"))
+
+    let json_out = format_diff(diff, "json")
+    assert(json_out.contains("check-fixed-13"))
+    assert(json_out.contains("check-reg-11"))
+}

@@ -45,13 +45,26 @@ priv fn fmt_delta(d: i64) -> str {
     }
 }
 
+priv fn format_capped_list(items: Vec<str>, max_items: u64) -> str {
+    let n = items.len()
+    if n <= max_items {
+        return std.text.join(items, ", ")
+    }
+    let shown: Vec<str> = []
+    for i in 0..max_items {
+        shown.push(items[i].clone())
+    }
+    let rest = n - max_items
+    "${std.text.join(shown, ", ")}, ... (+$rest more)"
+}
+
 priv fn push_compact_diff(mut out: str, d: RunDiff) {
     out.push("delta (run #${d.from_run_id} -> #${d.to_run_id}): SEO ${fmt_delta(d.seo_delta)}, READ ${fmt_delta(d.readability_delta)}, AEO ${fmt_delta(d.aeo_delta)} | errors ${fmt_delta(d.errors_delta)}, warnings ${fmt_delta(d.warnings_delta)}, good ${fmt_delta(d.good_delta)}\n")
     if !d.fixed_checks.is_empty() {
-        out.push("  fixed: ${std.text.join(d.fixed_checks, ", ")}\n")
+        out.push("  fixed: ${format_capped_list(d.fixed_checks, 10)}\n")
     }
     if !d.regressed_checks.is_empty() {
-        out.push("  regressed: ${std.text.join(d.regressed_checks, ", ")}\n")
+        out.push("  regressed: ${format_capped_list(d.regressed_checks, 10)}\n")
     }
     if !d.from_note.is_empty() || !d.to_note.is_empty() {
         out.push("  notes: \"${d.from_note}\" -> \"${d.to_note}\"\n")
