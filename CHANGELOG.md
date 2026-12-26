@@ -2,6 +2,10 @@
 
 All notable changes to `vrakhir` are documented in this file.
 
+## [v0.2.3] - 2026-12-26
+
+- **Live `llms.txt` link resolution (`aeo-llms-links-health`)**: `vrakhir site` now checks that pages listed in `/llms.txt` (up to 50 unique URLs, including relative paths) actually resolve with HTTP 200. Reuses already-crawled responses from the site audit and batch-probes remaining links in the existing parallel `curl --parallel` pass, flagging non-200 or unreachable URLs as errors and redirecting URLs as warnings (skipped with `--no-link-check`).
+
 ## [v0.2.2] - 2026-12-26
 
 - **License**: Switched project license to the standard MIT License.
