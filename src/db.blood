@@ -476,12 +476,16 @@ pub fn diff_runs(db_path: str, run_a: u64, run_b: u64) -> Option<RunDiff> needs 
     .Some(compute_diff(from_run, to_run, from_checks, to_checks))
 }
 
-pub fn diff_latest_for_target(db_path: str, target: str) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {
+pub fn diff_latest_for_target_in_project(
+    db_path: str,
+    target: str,
+    project: str,
+) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {
     if !db_exists(db_path) {
         return .None
     }
     init_db(db_path)
-    let runs = list_history(db_path, target, "", 2)
+    let runs = list_history(db_path, target, project, 2)
     if runs.len() < 2 {
         return .None
     }
@@ -490,6 +494,10 @@ pub fn diff_latest_for_target(db_path: str, target: str) -> Option<RunDiff> need
     let from_checks = fetch_checks_for_run(db_path, from_run.id)
     let to_checks = fetch_checks_for_run(db_path, to_run.id)
     .Some(compute_diff(from_run, to_run, from_checks, to_checks))
+}
+
+pub fn diff_latest_for_target(db_path: str, target: str) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {
+    diff_latest_for_target_in_project(db_path, target, "")
 }
 
 pub fn set_run_note(

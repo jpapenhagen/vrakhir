@@ -403,9 +403,18 @@ test "cli_resolve_recorded_target_uses_url_for_stdin" {
 }
 
 test "cli_diff_not_found_message_distinguishes_ids_and_target" {
-    let by_id = DiffArgs { target: "", run_a: 1, run_b: 999, by_ids: true, db_path: "", format: "compact" }
+    let by_id = DiffArgs { target: "", project: "", run_a: 1, run_b: 999, by_ids: true, db_path: "", format: "compact" }
     assert(diff_not_found_message(by_id).contains("run #1 or #999 not found in database"))
 
-    let by_target = DiffArgs { target: "https://example.com/a", run_a: 0, run_b: 0, by_ids: false, db_path: "", format: "compact" }
+    let by_target = DiffArgs { target: "https://example.com/a", project: "", run_a: 0, run_b: 0, by_ids: false, db_path: "", format: "compact" }
     assert(diff_not_found_message(by_target).contains("target 'https://example.com/a' needs at least 2 recorded runs to diff"))
+
+    let d_proj = parse_cli_args(["diff", "https://example.com/", "--project", "alpha"])?
+    match d_proj {
+        CliCommand.Diff(cfg) => {
+            assert(cfg.target == "https://example.com/")
+            assert(cfg.project == "alpha")
+        },
+        _ => assert(false),
+    }
 }
