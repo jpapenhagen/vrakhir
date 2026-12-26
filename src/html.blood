@@ -241,6 +241,50 @@ priv fn decode_named_entity(entity: str) -> Option<str> {
         .Some("¿")
     } else if entity == "iexcl" {
         .Some("¡")
+    } else if entity == "ldquo" {
+        .Some("“")
+    } else if entity == "rdquo" {
+        .Some("”")
+    } else if entity == "lsquo" {
+        .Some("‘")
+    } else if entity == "rsquo" {
+        .Some("’")
+    } else if entity == "hellip" {
+        .Some("…")
+    } else if entity == "middot" {
+        .Some("·")
+    } else if entity == "bull" {
+        .Some("•")
+    } else if entity == "euro" {
+        .Some("€")
+    } else if entity == "pound" {
+        .Some("£")
+    } else if entity == "yen" {
+        .Some("¥")
+    } else if entity == "reg" {
+        .Some("®")
+    } else if entity == "trade" {
+        .Some("™")
+    } else if entity == "deg" {
+        .Some("°")
+    } else if entity == "times" {
+        .Some("×")
+    } else if entity == "divide" {
+        .Some("÷")
+    } else if entity == "plusmn" {
+        .Some("±")
+    } else if entity == "sup2" {
+        .Some("²")
+    } else if entity == "sup3" {
+        .Some("³")
+    } else if entity == "ordm" {
+        .Some("º")
+    } else if entity == "ordf" {
+        .Some("ª")
+    } else if entity == "ccedil" {
+        .Some("ç")
+    } else if entity == "Ccedil" {
+        .Some("Ç")
     } else {
         .None
     }

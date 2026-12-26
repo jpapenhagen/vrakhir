@@ -257,3 +257,9 @@ test "parse_document excludes table and dl contents from section_word_counts whi
         assert swc < 50
     }
 }
+
+test "decode_html_entities decodes typographic, currency, math, and Latin entities" {
+    let raw = "&ldquo;Hi&rdquo; &lsquo;ok&rsquo;&hellip; 10&middot;20 &bull; &euro;&pound;&yen; &reg;&trade; 25&deg; 2&times;3&divide;1 &plusmn;5 120 m&sup2; 4 m&sup3; 1&ordm; 2&ordf; &ccedil;&Ccedil;"
+    let decoded = decode_html_entities(raw)
+    assert decoded == "“Hi” ‘ok’… 10·20 • €£¥ ®™ 25° 2×3÷1 ±5 120 m² 4 m³ 1º 2ª çÇ"
+}
