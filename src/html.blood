@@ -1,5 +1,10 @@
 namespace vrakhir
 
+pub struct AuditParsedDoc {
+    pub doc: HtmlDocument,
+    pub body_word_count: u64,
+}
+
 @derive(Copy, Eq)
 priv struct AttrSpan {
     start: u64,
@@ -768,6 +773,46 @@ priv fn decode_span_trimmed(html: str, hb: [u8], span: AttrSpan, mut scratch: st
     trim_owned(std.text.from_utf8_lossy(scratch.view_of()))
 }
 
+// Zero-alloc blankness check for img alt when keyphrases are absent.
+@inline(never)
+@overflow(wrap)
+priv fn span_is_non_blank(html: str, hb: [u8], span: AttrSpan, mut scratch: std.bytes.Bytes) -> bool {
+    if !span.present || span.start >= span.end {
+        return false
+    }
+    let first_amp = std.bytes.find_byte(hb, span.start, span.end, 38)
+    if first_amp == span.end {
+        let s = span.start
+        let e = span.end
+        while s < e && is_ws(hb[s]) {
+            s += 1
+        }
+        if s >= e {
+            return false
+        }
+        if hb[s] < 128 {
+            return true
+        }
+        return !html[s..e].trim().is_empty()
+    }
+    scratch.clear()
+    scratch.reserve(span.end - span.start)
+    decode_entities_into(hb[span.start..span.end], first_amp - span.start, mut scratch)
+    let vb = scratch.view_of()
+    let vs: u64 = 0
+    let ve = vb.len()
+    while vs < ve && is_ws(vb[vs]) {
+        vs += 1
+    }
+    if vs >= ve {
+        return false
+    }
+    if vb[vs] < 128 {
+        return true
+    }
+    !trim_owned(std.text.from_utf8_lossy(vb[vs..ve])).is_empty()
+}
+
 @inline(never)
 @overflow(wrap)
 priv fn attr_trimmed_bytes(hb: [u8], span: AttrSpan, mut scratch: std.bytes.Bytes) -> [u8] {
@@ -799,6 +844,98 @@ priv fn attr_trimmed_bytes(hb: [u8], span: AttrSpan, mut scratch: std.bytes.Byte
         ve -= 1
     }
     vb[vs..ve]
+}
+
+// Exact byte-slice match of aeo.blood's is_question_heading (zero allocs).
+@inline(never)
+@overflow(wrap)
+priv fn is_question_heading_bytes(b: [u8]) -> bool {
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && is_ws(b[start]) {
+        start += 1
+    }
+    let end = n
+    while end > start && is_ws(b[end - 1]) {
+        end -= 1
+    }
+    if start >= end {
+        return false
+    }
+    if b[end - 1] == 63 {
+        return true
+    }
+    if end - start >= 2 && b[start] == 194 && b[start + 1] == 191 {
+        return true
+    }
+    let s: [u8] = b[start..end]
+    let c0 = s[0] | 32
+    if c0 == 104 {
+        html_starts_with_ascii_ci(s, b"how ")
+    } else if c0 == 119 {
+        html_starts_with_ascii_ci(s, b"what ")
+            || html_starts_with_ascii_ci(s, b"why ")
+            || html_starts_with_ascii_ci(s, b"when ")
+            || html_starts_with_ascii_ci(s, b"where ")
+            || html_starts_with_ascii_ci(s, b"who ")
+            || html_starts_with_ascii_ci(s, b"which ")
+    } else if c0 == 99 {
+        html_starts_with_ascii_ci(s, b"can ")
+            || html_starts_with_ascii_ci(s, b"como ")
+            || html_starts_with_ascii_ci(s, b"c\xc3\xb3mo ")
+            || html_starts_with_ascii_ci(s, b"cuando ")
+            || html_starts_with_ascii_ci(s, b"cu\xc3\xa1ndo ")
+            || html_starts_with_ascii_ci(s, b"cual ")
+            || html_starts_with_ascii_ci(s, b"cu\xc3\xa1l ")
+            || html_starts_with_ascii_ci(s, b"cuanto ")
+            || html_starts_with_ascii_ci(s, b"cu\xc3\xa1nto ")
+    } else if c0 == 100 {
+        html_starts_with_ascii_ci(s, b"does ")
+            || html_starts_with_ascii_ci(s, b"do ")
+            || html_starts_with_ascii_ci(s, b"donde ")
+            || html_starts_with_ascii_ci(s, b"d\xc3\xb3nde ")
+    } else if c0 == 105 {
+        html_starts_with_ascii_ci(s, b"is ")
+    } else if c0 == 97 {
+        html_starts_with_ascii_ci(s, b"are ")
+    } else if c0 == 115 {
+        html_starts_with_ascii_ci(s, b"should ")
+    } else if c0 == 113 {
+        html_starts_with_ascii_ci(s, b"que ")
+            || html_starts_with_ascii_ci(s, b"qu\xc3\xa9 ")
+    } else if c0 == 112 {
+        html_starts_with_ascii_ci(s, b"por que ")
+            || html_starts_with_ascii_ci(s, b"por qu\xc3\xa9 ")
+    } else {
+        false
+    }
+}
+
+// Exact byte-slice match of seo.blood's is_non_navigational_href.
+@inline
+@overflow(wrap)
+priv fn is_non_navigational_href_bytes(b: [u8]) -> bool {
+    let n = b.len()
+    if n == 0 {
+        return true
+    }
+    let first = b[0]
+    if first == 35 {
+        return true
+    }
+    if first == 106 || first == 74 {
+        return html_starts_with_ascii_ci(b, b"javascript:")
+    }
+    if first == 109 || first == 77 {
+        return html_starts_with_ascii_ci(b, b"mailto:")
+    }
+    if first == 116 || first == 84 {
+        return html_starts_with_ascii_ci(b, b"tel:")
+    }
+    if first == 100 || first == 68 {
+        return html_starts_with_ascii_ci(b, b"data:")
+    }
+    false
 }
 
 @inline(never)
@@ -934,6 +1071,52 @@ priv fn scan_clean_text_short(b: [u8]) -> CleanScanResult {
     CleanScanResult { status: SCAN_CLEAN, pos: n, spaces: spaces }
 }
 
+// Fast word-count-only path when !build_body and no target needs the decoded text:
+// skips entity decoding completely unless '&n' (&nbsp;) or '&#' (numeric) is present.
+@inline(never)
+@overflow(wrap)
+priv fn count_words_dirty_no_body(
+    raw: [u8],
+    first_amp: u64,
+    te: u64,
+    mut text_scratch: std.bytes.Bytes,
+    mut words_out: u64,
+    mut in_word: bool,
+) {
+    let rlen = raw.len()
+    let needs_decode = false
+    if first_amp < te {
+        let p = first_amp
+        while p < te {
+            if raw[p] == 38 && p + 1 < te {
+                let nxt = raw[p + 1]
+                if nxt == 110 || nxt == 35 {
+                    needs_decode = true
+                    break
+                }
+            }
+            p += 1
+        }
+    }
+    let src: [u8] = if !needs_decode {
+        raw
+    } else {
+        text_scratch.clear()
+        text_scratch.reserve(rlen)
+        decode_entities_into(raw, first_amp, mut text_scratch)
+        text_scratch.view_of()
+    }
+    let sn = src.len()
+    for j in 0..sn {
+        if is_ws(src[j]) {
+            in_word = false
+        } else if !in_word {
+            words_out += 1
+            in_word = true
+        }
+    }
+}
+
 @inline(never)
 @overflow(wrap)
 priv fn push_collapsed_ws_words(mut buf: std.bytes.Bytes, chunk: [u8], mut pending_space: bool) -> u64 {
@@ -1057,6 +1240,40 @@ priv fn append_clean_to_target(
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn append_clean_to_link(
+    hb: [u8],
+    s: u64,
+    e: u64,
+    chunk_starts_ws: bool,
+    chunk_ends_ws: bool,
+    audit_mode: bool,
+    mut link_over_32: bool,
+    mut buf: std.bytes.Bytes,
+    mut pending: bool,
+    mut single_start: u64,
+    mut single_end: u64,
+) {
+    if audit_mode {
+        if link_over_32 {
+            return
+        }
+        let cur_len = if single_end > single_start { single_end - single_start } else { buf.len() }
+        let add_sp: u64 = if cur_len > 0 && (pending || chunk_starts_ws) { 1 } else { 0 }
+        if cur_len + add_sp + (e - s) > 32 {
+            link_over_32 = true
+            single_start = 0
+            single_end = 0
+            if !buf.is_empty() {
+                buf.clear()
+            }
+            return
+        }
+    }
+    append_clean_to_target(hb, s, e, chunk_starts_ws, chunk_ends_ws, mut buf, mut pending, mut single_start, mut single_end)
+}
+
 @inline(never)
 priv fn append_collapsed_to_target(
     hb: [u8],
@@ -1106,6 +1323,29 @@ priv fn take_target_str(
         return s
     }
     take_buf_str_slow(mut buf)
+}
+
+@inline(never)
+priv fn take_heading_audit_str(
+    hb: [u8],
+    mut buf: std.bytes.Bytes,
+    mut pending_space: bool,
+    mut single_start: u64,
+    mut single_end: u64,
+) -> str {
+    pending_space = false
+    if single_end > single_start {
+        let is_q = is_question_heading_bytes(hb[single_start..single_end])
+        single_start = 0
+        single_end = 0
+        return if is_q { "?" } else { "x" }
+    }
+    if buf.is_empty() {
+        return ""
+    }
+    let is_q = is_question_heading_bytes(buf.view_of())
+    buf.clear()
+    if is_q { "?" } else { "x" }
 }
 
 @inline(never)
@@ -1252,7 +1492,6 @@ priv fn skip_markup_decl(hb: [u8], i: u64) -> u64 {
     skip_past_gt(hb, i + 2)
 }
 
-// Kept out-of-line so parse_document has ZERO AVX2/vzeroupper pollution.
 @inline(never)
 @overflow(wrap)
 priv fn find_lt_far(hb: [u8], start: u64, n: u64) -> u64 {
@@ -1502,8 +1741,7 @@ priv fn has_rel_token_bytes(rb: [u8], tb: [u8]) -> bool {
 
 @inline(never)
 @overflow(wrap)
-priv fn is_external_href(href: str, base_host: str) -> bool {
-    let hb: [u8] = href
+priv fn is_external_href_bytes(hb: [u8], base_host: str) -> bool {
     let n = hb.len()
     let start: u64 = 0
     while start < n && is_ws(hb[start]) {
@@ -1513,6 +1751,9 @@ priv fn is_external_href(href: str, base_host: str) -> bool {
         return false
     }
     let first = hb[start]
+    if first == 47 && (start + 1 >= n || hb[start + 1] != 47) {
+        return false
+    }
     let host_start: u64 = 0
     if first == 104 || first == 72 {
         if start + 8 <= n && eq_ascii_ci(hb[start..(start + 8)], b"https://") {
@@ -1701,7 +1942,14 @@ priv fn handle_link_tag(
 }
 
 @overflow(wrap)
-pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
+priv fn parse_document_core(
+    html: str,
+    base_url: str,
+    audit_mode: bool,
+    need_body_text: bool,
+    need_kp_text: bool,
+    need_link_hrefs: bool,
+) -> AuditParsedDoc {
     let hb: [u8] = html
     let n = hb.len()
     let base_host = extract_host(base_url)
@@ -1717,21 +1965,24 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let og_image = ""
     let og_url = ""
     let twitter_card = ""
-    let headings: Vec<Heading> = Vec.with_capacity(if n > 262144 { 1024 } else if n > 65536 { 256 } else { 16 })
-    let images: Vec<ImageInfo> = Vec.with_capacity(if n > 262144 { 1024 } else if n > 65536 { 256 } else if n > 32768 { 48 } else { 16 })
-    let links: Vec<LinkInfo> = Vec.with_capacity(if n > 262144 { 1024 } else if n > 65536 { 256 } else if n > 32768 { 128 } else { 32 })
+    let headings: Vec<Heading> = Vec.with_capacity(16)
+    let images: Vec<ImageInfo> = Vec.with_capacity(16)
+    let links: Vec<LinkInfo> = Vec.with_capacity(32)
     let hreflang_links: Vec<HreflangLink> = []
     let markdown_alternate = ""
     let json_ld_blocks: Vec<str> = []
-    let paragraphs: Vec<str> = Vec.with_capacity(if n > 65536 { 256 } else { 24 })
+    let paragraphs: Vec<str> = Vec.with_capacity(24)
     let has_breadcrumbs = false
     let list_count: u64 = 0
     let table_count: u64 = 0
-    let section_word_counts: Vec<u64> = Vec.with_capacity(if n > 65536 { 128 } else { 16 })
+    let section_word_counts: Vec<u64> = Vec.with_capacity(16)
 
-    let body_cap = if n > 512 { n / 3 } else { n }
+    let build_body = need_body_text
+    let body_cap = if !build_body { 0 } else if n > 16384 { 16384 } else if n > 512 { n / 4 } else { n }
     let body_buf = std.bytes.Bytes.with_capacity(body_cap)
     let body_pending_space = false
+    let body_word_count: u64 = 0
+    let body_in_word = false
     let section_words: u64 = 0
     let section_in_word = false
 
@@ -1754,6 +2005,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let link_pending_space = false
     let link_single_start: u64 = 0
     let link_single_end: u64 = 0
+    let link_text_over_32 = false
 
     let link_sec_words: u64 = 0
     let link_sec_starts_ws = false
@@ -1772,6 +2024,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let link_is_card = false
     let link_href = ""
     let link_rel = ""
+    let link_is_external = false
     let chrome_stack: Vec<u8> = Vec.with_capacity(4)
     let structured_depth: u64 = 0
 
@@ -1780,7 +2033,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         if hb[i] == 60 {
             if i + 1 < n {
                 let b1 = hb[i + 1]
-                // Fast inline path for closing tags </tag> (eliminates ~50% of parse_tag calls!)
+                // Fast inline path for closing tags </tag>
                 if b1 == 47 {
                     let ns = i + 2
                     let j = ns
@@ -1817,21 +2070,21 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                                         section_in_word = false
                                     }
                                 }
-                                let ltxt = take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
-                                let lhb: [u8] = link_href
-                                let ext = if lhb.len() >= 2 && lhb[0] == 47 && lhb[1] != 47 {
-                                    false
+                                let ltxt = if audit_mode && link_text_over_32 {
+                                    link_pending_space = false
+                                    ""
                                 } else {
-                                    is_external_href(link_href, base_host)
+                                    take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
                                 }
                                 links.push(LinkInfo {
                                     href: std.mem.replace(mut link_href, ""),
                                     text: move ltxt,
                                     rel: std.mem.replace(mut link_rel, ""),
-                                    is_external: ext,
+                                    is_external: link_is_external,
                                 })
                                 in_link = false
                                 link_is_card = false
+                                link_text_over_32 = false
                                 link_sec_words = 0
                                 link_sec_starts_ws = false
                                 link_sec_has_text = false
@@ -1860,7 +2113,11 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         } else {
                             let hlevel = heading_level_of(k)
                             if hlevel > 0 && active_heading_level == hlevel {
-                                let htxt = take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+                                let htxt = if audit_mode && !need_kp_text && hlevel >= 2 {
+                                    take_heading_audit_str(hb, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+                                } else {
+                                    take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+                                }
                                 if !htxt.is_empty() {
                                     headings.push(Heading { level: hlevel, text: move htxt })
                                 }
@@ -1868,7 +2125,8 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                             }
                         }
                         if !in_head && !in_chrome && is_block_tag(k) {
-                            if !body_buf.is_empty() {
+                            body_in_word = false
+                            if build_body && !body_buf.is_empty() {
                                 body_pending_space = true
                             }
                             if structured_depth == 0 && !link_is_card {
@@ -1921,25 +2179,60 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                 }
 
                 if k == TAG_IMG {
-                    let src = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
                     let has_a = ta.a1.present
-                    let alt = if has_a {
-                        decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
+                    if audit_mode {
+                        let alt = if !has_a {
+                            ""
+                        } else if need_kp_text {
+                            decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
+                        } else if span_is_non_blank(html, hb, ta.a1, mut tag_scratch) {
+                            "x"
+                        } else {
+                            ""
+                        }
+                        images.push(ImageInfo { src: "", alt: move alt, has_alt: has_a })
                     } else {
-                        ""
-                    }
-                    images.push(ImageInfo { src: move src, alt: move alt, has_alt: has_a })
-                } else if k == TAG_A {
-                    if ta.a0.present {
-                        in_link = true
-                        link_is_card = false
-                        link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
-                        link_rel = if ta.a1.present {
+                        let src = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
+                        let alt = if has_a {
                             decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
                         } else {
                             ""
                         }
-                        link_buf.clear()
+                        images.push(ImageInfo { src: move src, alt: move alt, has_alt: has_a })
+                    }
+                } else if k == TAG_A {
+                    if ta.a0.present {
+                        in_link = true
+                        link_is_card = false
+                        link_text_over_32 = false
+                        if audit_mode {
+                            let href_b = attr_trimmed_bytes(hb, ta.a0, mut tag_scratch)
+                            let non_nav = is_non_navigational_href_bytes(href_b)
+                            if non_nav {
+                                link_href = ""
+                                link_is_external = false
+                            } else {
+                                let ext = is_external_href_bytes(href_b, base_host)
+                                link_is_external = ext
+                                if need_link_hrefs && !ext {
+                                    link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
+                                } else {
+                                    link_href = "/"
+                                }
+                            }
+                            link_rel = ""
+                        } else {
+                            link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
+                            link_is_external = is_external_href_bytes(link_href, base_host)
+                            link_rel = if ta.a1.present {
+                                decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
+                            } else {
+                                ""
+                            }
+                        }
+                        if !link_buf.is_empty() {
+                            link_buf.clear()
+                        }
                         link_pending_space = false
                         link_single_start = 0
                         link_single_end = 0
@@ -1957,7 +2250,9 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                             }
                         }
                         in_paragraph = true
-                        para_buf.clear()
+                        if !para_buf.is_empty() {
+                            para_buf.clear()
+                        }
                         para_pending_space = false
                         para_single_start = 0
                         para_single_end = 0
@@ -1981,7 +2276,9 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     in_head = false
                 } else if k == TAG_TITLE {
                     in_title = true
-                    title_buf.clear()
+                    if !title_buf.is_empty() {
+                        title_buf.clear()
+                    }
                     title_pending_space = false
                     title_single_start = 0
                     title_single_end = 0
@@ -2007,7 +2304,9 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                             section_in_word = false
                         }
                         active_heading_level = hlevel
-                        heading_buf.clear()
+                        if !heading_buf.is_empty() {
+                            heading_buf.clear()
+                        }
                         heading_pending_space = false
                         heading_single_start = 0
                         heading_single_end = 0
@@ -2015,7 +2314,8 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                 }
 
                 if !in_head && !in_chrome && is_block_tag(k) {
-                    if !body_buf.is_empty() {
+                    body_in_word = false
+                    if build_body && !body_buf.is_empty() {
                         body_pending_space = true
                     }
                     if structured_depth == 0 && !link_is_card {
@@ -2038,7 +2338,6 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         if hb[i] == 60 {
             i += 1
         }
-        // Short-text scalar probe (12 bytes) before calling out-of-line SIMD find_lt_far
         let probe_end = if i + 12 < n { i + 12 } else { n }
         while i < probe_end && hb[i] != 60 {
             i += 1
@@ -2051,7 +2350,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         let in_chrome = !chrome_stack.is_empty()
         let want_body = !in_title && !in_head && !in_chrome
         let want_heading = !in_title && !in_head && active_heading_level > 0
-        let want_link = !in_title && !in_head && in_link
+        let want_link = !in_title && !in_head && in_link && !(audit_mode && link_text_over_32)
         if !want_title && !want_body && !want_heading && !want_link {
             continue
         }
@@ -2069,7 +2368,8 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                 }
             } else {
                 if want_body {
-                    if !body_buf.is_empty() {
+                    body_in_word = false
+                    if build_body && !body_buf.is_empty() {
                         body_pending_space = true
                     }
                     if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
@@ -2117,13 +2417,21 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                 append_clean_to_target(hb, abs_s, abs_e, chunk_starts_ws, chunk_ends_ws, mut title_buf, mut title_pending_space, mut title_single_start, mut title_single_end)
             } else {
                 if want_body {
-                    if !body_buf.is_empty() && (body_pending_space || chunk_starts_ws) {
-                        body_buf.push_byte(32)
+                    let w = scan.spaces + 1
+                    if chunk_starts_ws || !body_in_word {
+                        body_word_count += w
+                    } else {
+                        body_word_count += w - 1
                     }
-                    body_buf.push_bytes(trimmed)
-                    body_pending_space = chunk_ends_ws
+                    body_in_word = !chunk_ends_ws
+                    if build_body {
+                        if !body_buf.is_empty() && (body_pending_space || chunk_starts_ws) {
+                            body_buf.push_byte(32)
+                        }
+                        body_buf.push_bytes(trimmed)
+                        body_pending_space = chunk_ends_ws
+                    }
                     if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
-                        let w = scan.spaces + 1
                         if in_link {
                             if !link_sec_has_text {
                                 if chunk_starts_ws {
@@ -2157,7 +2465,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     append_clean_to_target(hb, abs_s, abs_e, chunk_starts_ws, chunk_ends_ws, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
                 }
                 if want_link {
-                    append_clean_to_target(hb, abs_s, abs_e, chunk_starts_ws, chunk_ends_ws, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+                    append_clean_to_link(hb, abs_s, abs_e, chunk_starts_ws, chunk_ends_ws, audit_mode, mut link_text_over_32, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
                 }
             }
             continue
@@ -2169,10 +2477,20 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         } else {
             find_amp_in(raw, ts + scan.pos, te)
         }
-        if want_body {
+        let want_para_now = want_body && in_paragraph && !link_is_card
+        let want_sec_now = want_body && active_heading_level == 0 && structured_depth == 0 && !link_is_card
+
+        // Ultra-fast no-body, no-target word-count-only path (skips card entity decoding!)
+        if want_body && !build_body && !want_para_now && !want_sec_now && !want_heading && !want_link {
+            count_words_dirty_no_body(raw, first_amp, te, mut text_scratch, mut body_word_count, mut body_in_word)
+            continue
+        }
+
+        if want_body && build_body {
             let res = collapse_dirty_into_body(hb, text_start, rlen, first_amp, te, mut text_scratch, mut body_buf, mut body_pending_space)
             if res.empty {
-                if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
+                body_in_word = false
+                if want_sec_now {
                     if in_link {
                         if !link_sec_has_text {
                             link_sec_starts_ws = true
@@ -2183,7 +2501,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         section_in_word = false
                     }
                 }
-                if in_paragraph && !link_is_card && (!para_buf.is_empty() || para_single_end > para_single_start) {
+                if want_para_now && (!para_buf.is_empty() || para_single_end > para_single_start) {
                     para_pending_space = true
                 }
                 if want_heading && (!heading_buf.is_empty() || heading_single_end > heading_single_start) {
@@ -2193,8 +2511,14 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     link_pending_space = true
                 }
             } else {
+                if res.c_starts_ws || !body_in_word {
+                    body_word_count += res.words
+                } else {
+                    body_word_count += res.words - 1
+                }
+                body_in_word = !res.c_ends_ws
                 let collapsed = body_buf.view_range(res.content_start, res.content_end)
-                if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
+                if want_sec_now {
                     if in_link {
                         if !link_sec_has_text {
                             if res.c_starts_ws {
@@ -2220,14 +2544,25 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         section_in_word = !res.c_ends_ws
                     }
                 }
-                if in_paragraph && !link_is_card {
+                if want_para_now {
                     append_collapsed_to_target(hb, collapsed, res.c_starts_ws, res.c_ends_ws, mut para_buf, mut para_pending_space, mut para_single_start, mut para_single_end)
                 }
                 if want_heading {
                     append_collapsed_to_target(hb, collapsed, res.c_starts_ws, res.c_ends_ws, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
                 }
                 if want_link {
-                    append_collapsed_to_target(hb, collapsed, res.c_starts_ws, res.c_ends_ws, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+                    let cur_len = if link_single_end > link_single_start { link_single_end - link_single_start } else { link_buf.len() }
+                    let add_sp: u64 = if cur_len > 0 && (link_pending_space || res.c_starts_ws) { 1 } else { 0 }
+                    if audit_mode && cur_len + add_sp + collapsed.len() > 32 {
+                        link_text_over_32 = true
+                        link_single_start = 0
+                        link_single_end = 0
+                        if !link_buf.is_empty() {
+                            link_buf.clear()
+                        }
+                    } else {
+                        append_collapsed_to_target(hb, collapsed, res.c_starts_ws, res.c_ends_ws, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+                    }
                 }
             }
         } else {
@@ -2247,6 +2582,75 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                 }
                 push_collapsed_ws(mut title_buf, chunk, mut title_pending_space)
             } else {
+                if want_body {
+                    let c_starts_ws = chunk.len() > 0 && is_ws(chunk[0])
+                    let c_ends_ws = chunk.len() > 0 && is_ws(chunk[chunk.len() - 1])
+                    let w: u64 = 0
+                    let local_in = false
+                    for ci in 0..chunk.len() {
+                        if is_ws(chunk[ci]) {
+                            local_in = false
+                        } else if !local_in {
+                            w += 1
+                            local_in = true
+                        }
+                    }
+                    if w == 0 {
+                        body_in_word = false
+                        if want_sec_now {
+                            if in_link {
+                                if !link_sec_has_text {
+                                    link_sec_starts_ws = true
+                                } else {
+                                    link_sec_in_word = false
+                                }
+                            } else {
+                                section_in_word = false
+                            }
+                        }
+                    } else {
+                        if c_starts_ws || !body_in_word {
+                            body_word_count += w
+                        } else {
+                            body_word_count += w - 1
+                        }
+                        body_in_word = !c_ends_ws
+                        if want_sec_now {
+                            if in_link {
+                                if !link_sec_has_text {
+                                    if c_starts_ws {
+                                        link_sec_starts_ws = true
+                                    }
+                                    link_sec_words = w
+                                    link_sec_has_text = true
+                                    link_sec_in_word = !c_ends_ws
+                                } else {
+                                    if c_starts_ws || !link_sec_in_word {
+                                        link_sec_words += w
+                                    } else {
+                                        link_sec_words += w - 1
+                                    }
+                                    link_sec_in_word = !c_ends_ws
+                                }
+                            } else {
+                                if c_starts_ws || !section_in_word {
+                                    section_words += w
+                                } else {
+                                    section_words += w - 1
+                                }
+                                section_in_word = !c_ends_ws
+                            }
+                        }
+                    }
+                    if want_para_now {
+                        if para_single_end > para_single_start {
+                            para_buf.push_bytes(hb[para_single_start..para_single_end])
+                            para_single_start = 0
+                            para_single_end = 0
+                        }
+                        push_collapsed_ws(mut para_buf, chunk, mut para_pending_space)
+                    }
+                }
                 if want_heading {
                     if heading_single_end > heading_single_start {
                         heading_buf.push_bytes(hb[heading_single_start..heading_single_end])
@@ -2262,6 +2666,10 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         link_single_end = 0
                     }
                     push_collapsed_ws(mut link_buf, chunk, mut link_pending_space)
+                    if audit_mode && link_buf.len() > 32 {
+                        link_text_over_32 = true
+                        link_buf.clear()
+                    }
                 }
             }
         }
@@ -2274,19 +2682,26 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         }
     }
     if active_heading_level > 0 {
-        let htxt = take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+        let htxt = if audit_mode && !need_kp_text && active_heading_level >= 2 {
+            take_heading_audit_str(hb, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+        } else {
+            take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+        }
         if !htxt.is_empty() {
             headings.push(Heading { level: active_heading_level, text: move htxt })
         }
     }
     if in_link {
-        let ltxt = take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
-        let ext = is_external_href(link_href, base_host)
+        let ltxt = if audit_mode && link_text_over_32 {
+            ""
+        } else {
+            take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+        }
         links.push(LinkInfo {
             href: std.mem.replace(mut link_href, ""),
             text: move ltxt,
             rel: std.mem.replace(mut link_rel, ""),
-            is_external: ext,
+            is_external: link_is_external,
         })
     }
     if section_words > 0 {
@@ -2299,7 +2714,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         std.bytes.Bytes.into_str_lossy(move body_buf)
     }
 
-    HtmlDocument {
+    let doc = HtmlDocument {
         title: move title,
         meta_description: move meta_description,
         meta_robots: move meta_robots,
@@ -2325,4 +2740,64 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         table_count: table_count,
         section_word_counts: move section_word_counts,
     }
+    AuditParsedDoc { doc: move doc, body_word_count: body_word_count }
+}
+
+pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
+    parse_document_core(html, base_url, false, true, true, true).doc
+}
+
+pub fn parse_document_for_audit(
+    html: str,
+    base_url: str,
+    need_body_text: bool,
+    need_kp_text: bool,
+    need_link_hrefs: bool,
+) -> AuditParsedDoc {
+    let parsed = parse_document_core(html, base_url, true, need_body_text, need_kp_text, need_link_hrefs)
+    if !need_body_text && (parsed.doc.paragraphs.is_empty() || parsed.doc.lang.is_empty()) {
+        return parse_document_core(html, base_url, true, true, need_kp_text, need_link_hrefs)
+    }
+    parsed
+}
+
+test "parse_document_for_audit matches parse_document on audit invariants" {
+    let html = """
+        <!DOCTYPE html><html lang="en"><head><title>Audit Test &amp; Guide</title></head><body><h1>Main Heading</h1><h2>How does caching work?</h2><h3>Regular subheading</h3><p>First paragraph with <b>bold</b> words and &middot; symbols.</p><a href="/about">click here</a><a href="https://other.org/x">External link text that is definitely longer than thirty two bytes</a><a href="#top">Top</a><img src="/a.jpg" alt="Nice photo"><img src="/b.jpg" alt="   "><img src="/c.jpg"></body></html>
+        """
+    let full = parse_document(html, "https://example.com/page")
+    let full_wc = count_words(full.body_text)
+
+    let fast = parse_document_for_audit(html, "https://example.com/page", false, false, false)
+    assert(fast.body_word_count == full_wc)
+    assert(fast.doc.title == full.title)
+    assert(fast.doc.lang == full.lang)
+    assert(fast.doc.paragraphs.len() == full.paragraphs.len())
+    assert(fast.doc.paragraphs[0] == full.paragraphs[0])
+    assert(fast.doc.section_word_counts.len() == full.section_word_counts.len())
+    assert(fast.doc.headings.len() == 3)
+    assert(fast.doc.headings[0].text == "Main Heading")
+    assert(fast.doc.headings[1].text == "?")
+    assert(fast.doc.headings[2].text == "x")
+    assert(fast.doc.images.len() == 3)
+    assert(fast.doc.images[0].has_alt && fast.doc.images[0].alt == "x")
+    assert(fast.doc.images[1].has_alt && fast.doc.images[1].alt == "")
+    assert(!fast.doc.images[2].has_alt && fast.doc.images[2].alt == "")
+    assert(fast.doc.links.len() == 3)
+    assert(fast.doc.links[0].href == "/" && !fast.doc.links[0].is_external && fast.doc.links[0].text == "click here")
+    assert(fast.doc.links[1].href == "/" && fast.doc.links[1].is_external && fast.doc.links[1].text == "")
+    assert(fast.doc.links[2].href == "" && !fast.doc.links[2].is_external)
+
+    let site = parse_document_for_audit(html, "https://example.com/page", true, false, true)
+    assert(site.body_word_count == full_wc)
+    assert(site.doc.body_text == full.body_text)
+    assert(site.doc.links[0].href == "/about")
+    assert(site.doc.links[1].href == "/" && site.doc.links[1].is_external)
+    assert(site.doc.links[2].href == "")
+
+    // Fallback when lang is missing
+    let no_lang = "<html><body><p>Hello world from fallback.</p></body></html>"
+    let fb = parse_document_for_audit(no_lang, "", false, false, false)
+    assert(fb.doc.body_text == "Hello world from fallback.")
+    assert(fb.body_word_count == 4)
 }

@@ -6,6 +6,8 @@ priv struct RdWordSpan {
     len: u64,
 }
 
+@inline(always)
+@overflow(wrap)
 priv fn rd_bytes_eq(a: [u8], b: [u8]) -> bool {
     let n = a.len()
     if n != b.len() {
@@ -19,6 +21,7 @@ priv fn rd_bytes_eq(a: [u8], b: [u8]) -> bool {
     true
 }
 
+@overflow(wrap)
 priv fn rd_bytes_ends_with(a: [u8], suf: [u8]) -> bool {
     let n = a.len()
     let m = suf.len()
@@ -92,6 +95,7 @@ priv fn is_digit_cp(c: u32) -> bool {
     c >= 48 && c <= 57
 }
 
+@overflow(wrap)
 priv fn rd_flush_span(arena: std.bytes.Bytes, wstart: u64, has_letter: bool, mut spans: Vec<RdWordSpan>) {
     if !has_letter {
         return
@@ -106,6 +110,7 @@ priv fn rd_flush_span(arena: std.bytes.Bytes, wstart: u64, has_letter: bool, mut
     }
 }
 
+@overflow(wrap)
 priv fn rd_finish_en_syllables(
     letter_count: u64,
     mut count: u64,
@@ -137,6 +142,7 @@ priv fn rd_finish_en_syllables(
     }
 }
 
+@overflow(wrap)
 priv fn rd_extract_words_en_arena(
     text: str,
     from: u64,
@@ -160,24 +166,41 @@ priv fn rd_extract_words_en_arena(
     let i = from
     while i < to {
         let b = tb[i]
-        if b < 128 {
-            if b >= 97 && b <= 122 {
-                if !in_tok {
-                    wstart = arena.len()
-                    in_tok = true
+        if b >= 97 && b <= 122 {
+            if !in_tok {
+                wstart = arena.len()
+                in_tok = true
+            }
+            arena.push_byte(b)
+            has_letter = true
+            letter_count += 1
+            last3 = last2
+            last2 = last1
+            last1 = b
+            let v = ((17842449 >> (b - 97).to_u64()) & 1) != 0
+            if v && !prev_vowel {
+                syl_count += 1
+            }
+            prev_vowel = v
+            i += 1
+        } else if b == 32 {
+            if in_tok {
+                if has_letter {
+                    rd_flush_span(arena, wstart, true, mut spans)
+                    total_syl += rd_finish_en_syllables(letter_count, mut syl_count, last1, last2, last3)
                 }
-                arena.push_byte(b)
-                has_letter = true
-                letter_count += 1
-                last3 = last2
-                last2 = last1
-                last1 = b
-                let v = ((17842449 >> (b - 97).to_u64()) & 1) != 0
-                if v && !prev_vowel {
-                    syl_count += 1
-                }
-                prev_vowel = v
-            } else if b >= 65 && b <= 90 {
+                in_tok = false
+                has_letter = false
+                letter_count = 0
+                syl_count = 0
+                prev_vowel = false
+                last3 = 0
+                last2 = 0
+                last1 = 0
+            }
+            i += 1
+        } else if b < 128 {
+            if b >= 65 && b <= 90 {
                 let lb = b + 32
                 if !in_tok {
                     wstart = arena.len()
@@ -257,6 +280,7 @@ priv fn rd_extract_words_en_arena(
     total_syl
 }
 
+@overflow(wrap)
 priv fn rd_extract_words_range_arena(
     text: str,
     from: u64,
@@ -361,6 +385,7 @@ priv fn is_dotted_or_single_initial_bytes(low: [u8]) -> bool {
     dots >= 1 && seg_len >= 1 && seg_len <= 2
 }
 
+@overflow(wrap)
 priv fn is_common_abbrev_range(text: str, from: u64, to: u64, mut scratch: std.bytes.Bytes) -> bool {
     let tb: [u8] = text
     let start = from
@@ -897,6 +922,7 @@ priv fn format_score_int(val: f64) -> str {
     std.text.show(clamped)
 }
 
+@overflow(wrap)
 priv fn rd_is_en_transition_word(w: [u8]) -> bool {
     let n = w.len()
     if n < 3 || n > 12 {
@@ -953,6 +979,7 @@ priv fn rd_is_en_transition_word(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_has_en_transition_phrase(arena: [u8], spans: Vec<RdWordSpan>) -> bool {
     let n = spans.len()
     if n < 2 {
@@ -1087,6 +1114,7 @@ priv fn rd_has_en_transition_phrase(arena: [u8], spans: Vec<RdWordSpan>) -> bool
     false
 }
 
+@overflow(wrap)
 priv fn rd_is_es_transition_word(w: [u8]) -> bool {
     let n = w.len()
     if n < 2 || n > 16 {
@@ -1141,6 +1169,7 @@ priv fn rd_is_es_transition_word(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_has_es_transition_phrase(arena: [u8], spans: Vec<RdWordSpan>) -> bool {
     let n = spans.len()
     if n < 2 {
@@ -1295,12 +1324,13 @@ priv fn rd_has_es_transition_phrase(arena: [u8], spans: Vec<RdWordSpan>) -> bool
     false
 }
 
+@overflow(wrap)
 priv fn rd_sentence_has_transition(arena: [u8], spans: Vec<RdWordSpan>, lang_is_es: bool) -> bool {
     let n = spans.len()
     if lang_is_es {
         for i in 0..n {
             let sp = spans[i]
-            if rd_is_es_transition_word(arena[sp.start..(sp.start + sp.len)]) {
+            if sp.len >= 2 && sp.len <= 16 && rd_is_es_transition_word(arena[sp.start..(sp.start + sp.len)]) {
                 return true
             }
         }
@@ -1308,7 +1338,7 @@ priv fn rd_sentence_has_transition(arena: [u8], spans: Vec<RdWordSpan>, lang_is_
     } else {
         for i in 0..n {
             let sp = spans[i]
-            if rd_is_en_transition_word(arena[sp.start..(sp.start + sp.len)]) {
+            if sp.len >= 3 && sp.len <= 12 && rd_is_en_transition_word(arena[sp.start..(sp.start + sp.len)]) {
                 return true
             }
         }
@@ -1316,6 +1346,7 @@ priv fn rd_sentence_has_transition(arena: [u8], spans: Vec<RdWordSpan>, lang_is_
     }
 }
 
+@overflow(wrap)
 priv fn rd_is_en_be_aux(w: [u8]) -> bool {
     let n = w.len()
     if n < 2 || n > 5 {
@@ -1335,6 +1366,7 @@ priv fn rd_is_en_be_aux(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_is_en_bridge_adverb(w: [u8]) -> bool {
     let n = w.len()
     if n >= 4 && w[n - 2] == 108 && w[n - 1] == 121 {
@@ -1361,6 +1393,7 @@ priv fn rd_is_en_bridge_adverb(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_is_en_irregular_participle(w: [u8]) -> bool {
     let n = w.len()
     if n < 3 || n > 10 {
@@ -1432,6 +1465,7 @@ priv fn rd_is_en_irregular_participle(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_is_en_participle(w: [u8]) -> bool {
     let n = w.len()
     if n >= 4 && w[n - 2] == 101 && w[n - 1] == 100 {
@@ -1472,6 +1506,7 @@ priv fn rd_is_en_participle(w: [u8]) -> bool {
     rd_is_en_irregular_participle(w)
 }
 
+@overflow(wrap)
 priv fn rd_is_es_ser_aux(w: [u8]) -> bool {
     let n = w.len()
     if n < 2 || n > 7 {
@@ -1497,6 +1532,7 @@ priv fn rd_is_es_ser_aux(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_is_es_bridge_adverb(w: [u8]) -> bool {
     let n = w.len()
     if n >= 6 && rd_bytes_ends_with(w, "mente") {
@@ -1521,6 +1557,7 @@ priv fn rd_is_es_bridge_adverb(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_is_es_participle(w: [u8]) -> bool {
     let n = w.len()
     if n < 4 {
@@ -1600,6 +1637,7 @@ priv fn rd_is_es_participle(w: [u8]) -> bool {
     false
 }
 
+@overflow(wrap)
 priv fn rd_is_es_se_passive_verb(w: [u8]) -> bool {
     let n = w.len()
     if n < 3 || n > 12 {
@@ -1654,6 +1692,7 @@ priv fn rd_is_es_se_passive_verb(w: [u8]) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn rd_sentence_is_passive(arena: [u8], spans: Vec<RdWordSpan>, lang_is_es: bool) -> bool {
     let n = spans.len()
     if n < 2 {
@@ -1662,6 +1701,9 @@ priv fn rd_sentence_is_passive(arena: [u8], spans: Vec<RdWordSpan>, lang_is_es: 
     if lang_is_es {
         for i in 0..(n - 1) {
             let s0 = spans[i]
+            if s0.len < 2 || s0.len > 7 {
+                continue
+            }
             let w = arena[s0.start..(s0.start + s0.len)]
             if rd_is_es_ser_aux(w) {
                 let s1 = spans[i + 1]
@@ -1686,6 +1728,9 @@ priv fn rd_sentence_is_passive(arena: [u8], spans: Vec<RdWordSpan>, lang_is_es: 
     } else {
         for i in 0..(n - 1) {
             let s0 = spans[i]
+            if s0.len < 2 || s0.len > 5 {
+                continue
+            }
             let w = arena[s0.start..(s0.start + s0.len)]
             if rd_is_en_be_aux(w) {
                 let s1 = spans[i + 1]
@@ -1720,6 +1765,7 @@ priv struct ReadabilityAccum {
     repeated_word: str,
 }
 
+@overflow(wrap)
 priv fn rd_process_sentence_spans(
     arena: [u8],
     spans: Vec<RdWordSpan>,
@@ -1784,6 +1830,41 @@ priv fn rd_process_sentence_spans(
     }
 }
 
+@inline(never)
+@overflow(wrap)
+priv fn rd_scan_to_punct_simd(tb: [u8], pos: u64, mut pwc: u64, mut in_ws_word: bool) -> u64 {
+    let n = tb.len()
+    let i = pos
+    let carry: u32 = if in_ws_word { 1u32 } else { 0u32 }
+    let v_sp = std.simd.u8x32.splat(32u8)
+    let v_dot = std.simd.u8x32.splat(46u8)
+    let v_bang = std.simd.u8x32.splat(33u8)
+    let v_q = std.simd.u8x32.splat(63u8)
+    while i + 32u64 <= n {
+        let v = std.simd.u8x32.load_slice(tb, i)
+        let pm = std.simd.boolx32.bitmask(v == v_dot)
+            | std.simd.boolx32.bitmask(v == v_bang)
+            | std.simd.boolx32.bitmask(v == v_q)
+        if pm != 0u32 {
+            break
+        }
+        let lt_mask = std.simd.boolx32.bitmask(v < v_sp)
+        if lt_mask != 0u32 {
+            break
+        }
+        let sp_mask = std.simd.boolx32.bitmask(v == v_sp)
+        let non_ws = sp_mask ^ 4294967295u32
+        let prev_non_ws = (non_ws << 1u32) | carry
+        let starts = non_ws & (prev_non_ws ^ 4294967295u32)
+        pwc += std.u32.popcount(starts).to_u64()
+        carry = non_ws >> 31u32
+        i += 32u64
+    }
+    in_ws_word = carry != 0u32
+    i
+}
+
+@overflow(wrap)
 priv fn scan_block_sentences(
     text: str,
     lang_is_es: bool,
@@ -1801,7 +1882,7 @@ priv fn scan_block_sentences(
     let pwc: u64 = 0
     let in_ws_word = false
     let start: u64 = 0
-    let i: u64 = 0
+    let i: u64 = if n >= 32 { rd_scan_to_punct_simd(tb, 0, mut pwc, mut in_ws_word) } else { 0 }
     while i < n {
         let b = tb[i]
         if b > 63 {
@@ -1892,7 +1973,7 @@ priv fn scan_block_sentences(
                     )
                 }
                 start = end
-                i = end
+                i = if end + 32 <= n { rd_scan_to_punct_simd(tb, end, mut pwc, mut in_ws_word) } else { end }
                 continue
             }
         }
