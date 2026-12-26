@@ -2,4 +2,5 @@ Package {
     name: "vrakhir"
     version: "0.2.0"
     entry: "vrakhir.main"
+    toolchain: "0.0.24"
 }

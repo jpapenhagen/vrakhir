@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/sergiotapia/vrakhir/master/install.
 
 ### Build from source
 
-Requires Blood (`v0.0.23+`), `curl`, and `sqlite3`:
+Requires Blood (`v0.0.24+`), `curl`, and `sqlite3`:
 
 ```bash
 blood build --release --opt 3 --lto full -o ~/.local/bin/vrakhir

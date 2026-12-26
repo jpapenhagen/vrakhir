@@ -52,6 +52,7 @@ jobs:
       - name: Run tests
         env:
           BLOOD_CPU: ${{ matrix.blood_cpu }}
+          BLOOD_TOOLCHAIN_AUTO: "1"
         run: |
           blood --version
           blood test
@@ -59,6 +60,7 @@ jobs:
       - name: Build release binary
         env:
           BLOOD_CPU: ${{ matrix.blood_cpu }}
+          BLOOD_TOOLCHAIN_AUTO: "1"
         run: |
           blood build --release --opt 3 --lto full -o vrakhir
           if [ "${{ runner.os }}" = "Linux" ]; then

@@ -1724,7 +1724,7 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 ))
                 continue
             }
-            let html = resp.body
+            let html = resp.body.clone()
             if redirect_check_for_hops(resp.num_redirects, effective_page_url) is .Some(rc) {
                 let rc_vec: Vec<CheckResult> = [move rc]
                 prefix_page_checks_move(page_url, mut rc_vec, mut all_checks)
