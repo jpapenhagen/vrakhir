@@ -20,12 +20,15 @@ pub struct CheckArgs {
     pub project: str,
     pub db_path: str,
     pub no_save: bool,
+    pub no_link_check: bool,
+    pub probe_ai_bots: bool,
 }
 
 pub struct SiteArgs {
     pub target: str,
     pub max_pages: u64,
     pub no_link_check: bool,
+    pub probe_ai_bots: bool,
     pub format: str,
     pub verbose: bool,
     pub errors_only: bool,
@@ -137,6 +140,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
     let project = ""
     let db_path = ""
     let no_save = false
+    let no_link_check = false
+    let probe_ai_bots = false
 
     let i: u64 = 1
     let n = args.len()
@@ -189,6 +194,12 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
         } else if a == "--no-save" {
             no_save = true
             i += 1
+        } else if a == "--no-link-check" {
+            no_link_check = true
+            i += 1
+        } else if a == "--probe-ai-bots" {
+            probe_ai_bots = true
+            i += 1
         } else if a.starts_with("-") && a != "-" {
             fail CliError { message: "unknown option for check: $a" }
         } else if target.is_empty() {
@@ -219,6 +230,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
         project: project,
         db_path: db_path,
         no_save: no_save,
+        no_link_check: no_link_check,
+        probe_ai_bots: probe_ai_bots,
     }
 }
 
@@ -226,6 +239,7 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
     let target = ""
     let max_pages: u64 = 25
     let no_link_check = false
+    let probe_ai_bots = false
     let format = "compact"
     let verbose = false
     let errors_only = false
@@ -253,6 +267,9 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
             i += 2
         } else if a == "--no-link-check" {
             no_link_check = true
+            i += 1
+        } else if a == "--probe-ai-bots" {
+            probe_ai_bots = true
             i += 1
         } else if a == "--format" || a == "-f" {
             format = validate_format(next_arg(args, i, a)?)?
@@ -307,6 +324,7 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
         target: target,
         max_pages: max_pages,
         no_link_check: no_link_check,
+        probe_ai_bots: probe_ai_bots,
         format: format,
         verbose: verbose,
         errors_only: errors_only,
@@ -542,10 +560,13 @@ pub fn help_text() -> str {
     out.push("  --note \"<text>\"        Attach a reason/context note to the saved run\n")
     out.push("  --project <name>       Project label for history (default: cwd name)\n")
     out.push("  --db <path>            SQLite DB path (default: $$VRAKHIR_DB or <bin>/vrakhir.db)\n")
-    out.push("  --no-save              Do not record this run in vrakhir.db\n\n")
+    out.push("  --no-save              Do not record this run in vrakhir.db\n")
+    out.push("  --no-link-check        Skip live og:image reachability probe on URL checks\n")
+    out.push("  --probe-ai-bots        Probe allowed AI crawler User-Agents for CDN/WAF blocks\n\n")
     out.push("SITE OPTIONS:\n")
     out.push("  --max-pages N          Max pages to audit (default: 25)\n")
-    out.push("  --no-link-check        Skip extra broken-link probes for faster site audits\n")
+    out.push("  --no-link-check        Skip extra broken-link and og:image probes for faster site audits\n")
+    out.push("  --probe-ai-bots        Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
     out.push("  --format, --verbose, --errors-only, --top N, --fail-on, --note, --project, --db, --no-save\n\n")
     out.push("EXIT CODES:\n")
     out.push("  0  OK\n")
@@ -572,12 +593,15 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("  --project <name>                Project label for history\n")
         out.push("  --db <path>                     SQLite DB path\n")
         out.push("  --no-save                       Do not record this run in vrakhir.db\n")
+        out.push("  --no-link-check                 Skip live og:image reachability probe on URL checks\n")
+        out.push("  --probe-ai-bots                 Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
         out.push("  --help, -h                      Show this help message\n")
     } else if cmd == "site" {
         out.push("USAGE:\n  vrakhir site <base-url|dir> [options]\n\n")
         out.push("OPTIONS:\n")
         out.push("  --max-pages N                   Max pages to audit (default: 25)\n")
-        out.push("  --no-link-check                 Skip extra broken-link probes for faster site audits\n")
+        out.push("  --no-link-check                 Skip extra broken-link and og:image probes for faster site audits\n")
+        out.push("  --probe-ai-bots                 Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
         out.push("  --verbose, -v                   Include passing checks in output\n")
         out.push("  --errors-only                   Show only [ERROR] checks in compact/markdown output\n")
@@ -624,7 +648,13 @@ pub fn should_fail_threshold(score: PageScore, fail_on: str) -> bool {
     }
 }
 
-pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditReport {
+priv struct PageAuditWithMeta {
+    report: AuditReport,
+    canonical: str,
+    og_image: str,
+}
+
+priv fn audit_html_document_with_meta(target: str, html: str, opts: AuditOptions) -> PageAuditWithMeta {
     let has_kp = !opts.keyphrases.is_empty()
     let parsed = parse_document_for_audit_summary(html, opts.url, has_kp, has_kp, false)
     let doc = parsed.doc
@@ -672,13 +702,23 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
     append_checks(mut aeo_checks, mut checks)
 
     let score = score_checks(checks)
-    AuditReport {
-        target: target.clone(),
-        lang: detected_lang,
-        word_count: wc,
-        score: score,
-        checks: checks,
+    let canonical = std.mem.replace(mut doc.canonical, "")
+    let og_image = std.mem.replace(mut doc.og_image, "")
+    PageAuditWithMeta {
+        report: AuditReport {
+            target: target.clone(),
+            lang: detected_lang,
+            word_count: wc,
+            score: score,
+            checks: checks,
+        },
+        canonical: move canonical,
+        og_image: move og_image,
     }
+}
+
+pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditReport {
+    audit_html_document_with_meta(target, html, opts).report
 }
 
 priv fn write_stdout(s: str) needs { std.sys.Stdio } {
@@ -772,6 +812,9 @@ priv struct SitePageAuditResult {
     summary: SitePageSummary,
     prominent_terms: Vec<str>,
     resolved_links: Vec<str>,
+    canonical: str,
+    og_image: str,
+    is_noindex: bool,
 }
 
 priv fn extract_resolved_internal_links(doc: HtmlDocument, src_path: str) -> Vec<str> {
@@ -809,7 +852,7 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
     let wc = parsed.body_word_count
     let plang = detect_language(doc, opts)
     let eff = AuditOptions {
-        url: input.page_url.clone(),
+        url: if !input.base_url.is_empty() { input.base_url.clone() } else { input.page_url.clone() },
         keyphrases: [],
         synonyms: [],
         lang: plang.clone(),
@@ -861,6 +904,9 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         body_text: "",
         word_count: wc,
     }
+    let is_noindex = !doc.meta_robots.is_empty() && to_ascii_lower(doc.meta_robots).contains("noindex")
+    let canonical = std.mem.replace(mut doc.canonical, "")
+    let og_image = std.mem.replace(mut doc.og_image, "")
     SitePageAuditResult {
         error: "",
         lang: move plang,
@@ -869,6 +915,9 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         summary: move summary,
         prominent_terms: move prominent_terms,
         resolved_links: move resolved_links,
+        canonical: move canonical,
+        og_image: move og_image,
+        is_noindex: is_noindex,
     }
 }
 
@@ -891,6 +940,9 @@ priv fn audit_site_file_pure(task: SiteFileTask) -> SitePageAuditResult needs { 
                 },
                 prominent_terms: [],
                 resolved_links: [],
+                canonical: "",
+                og_image: "",
+                is_noindex: false,
             }
         },
         std.Malformed { .. } => {
@@ -910,6 +962,9 @@ priv fn audit_site_file_pure(task: SiteFileTask) -> SitePageAuditResult needs { 
                 },
                 prominent_terms: [],
                 resolved_links: [],
+                canonical: "",
+                og_image: "",
+                is_noindex: false,
             }
         },
     }
@@ -1174,6 +1229,123 @@ pub fn redirect_check_for_hops(num_redirects: u64, final_url: str) -> Option<Che
     }
 }
 
+pub fn canonical_target_check(canonical_url: str, meta: HttpProbeMeta) -> Option<CheckResult> {
+    if meta.status_code == 0 {
+        return .Some(make_check(
+            "seo-canonical-target",
+            Category.Technical,
+            Severity.Error,
+            "Canonical target is unreachable",
+            "Canonical URL '$canonical_url' could not be reached (connection error or timeout).",
+            "Update <link rel=\"canonical\"> to point to a live URL returning HTTP 200 without redirects.",
+        ))
+    }
+    if meta.status_code != 200 {
+        let dest = if meta.final_url.is_empty() { canonical_url.clone() } else { meta.final_url.clone() }
+        return .Some(make_check(
+            "seo-canonical-target",
+            Category.Technical,
+            Severity.Error,
+            "Canonical target returned HTTP ${meta.status_code}",
+            "Canonical URL '$canonical_url' returned HTTP ${meta.status_code} (final URL: '$dest').",
+            "Point <link rel=\"canonical\"> to a valid indexable URL that returns HTTP 200.",
+        ))
+    }
+    if meta.num_redirects > 0 {
+        let dest = if meta.final_url.is_empty() { canonical_url.clone() } else { meta.final_url.clone() }
+        return .Some(make_check(
+            "seo-canonical-target",
+            Category.Technical,
+            Severity.Error,
+            "Canonical target redirects",
+            "Canonical URL '$canonical_url' redirected ${meta.num_redirects} time(s) to '$dest'.",
+            "Update <link rel=\"canonical\"> to point directly to the final destination '$dest' with zero redirects.",
+        ))
+    }
+    .None
+}
+
+pub fn og_image_status_check(og_image_url: str, status_code: u64) -> Option<CheckResult> {
+    if status_code == 0 {
+        return .Some(make_check(
+            "seo-og-image-status",
+            Category.Technical,
+            Severity.Error,
+            "og:image URL is unreachable",
+            "og:image '$og_image_url' could not be reached (connection error or timeout).",
+            "Ensure <meta property=\"og:image\"> points to a publicly accessible image URL returning HTTP 200.",
+        ))
+    }
+    if status_code >= 400 {
+        return .Some(make_check(
+            "seo-og-image-status",
+            Category.Technical,
+            Severity.Error,
+            "og:image URL returned HTTP $status_code",
+            "og:image '$og_image_url' returned HTTP $status_code.",
+            "Update <meta property=\"og:image\"> to a valid publicly accessible image URL returning HTTP 200.",
+        ))
+    }
+    .None
+}
+
+priv fn format_sample_list(items: Vec<str>, max_show: u64) -> str {
+    let n = items.len()
+    if n <= max_show {
+        return std.text.join(items, ", ")
+    }
+    let shown: Vec<str> = []
+    for i in 0..max_show {
+        shown.push(items[i].clone())
+    }
+    "${std.text.join(shown, ", ")}, ... (+${n - max_show} more)"
+}
+
+pub fn build_sitemap_health_check(
+    total: u64,
+    non_200: Vec<str>,
+    redirected: Vec<str>,
+    noindex: Vec<str>,
+    canonical_mismatch: Vec<str>,
+) -> CheckResult {
+    if non_200.is_empty() && redirected.is_empty() && noindex.is_empty() && canonical_mismatch.is_empty() {
+        return make_check(
+            "site-sitemap-health",
+            Category.Technical,
+            Severity.Good,
+            "Sitemap URLs are healthy",
+            "Checked $total sitemap URL(s): all returned HTTP 200 without redirects, noindex, or canonical mismatches.",
+            "",
+        )
+    }
+    let parts: Vec<str> = []
+    if !non_200.is_empty() {
+        parts.push("non-200 (${non_200.len()}): ${format_sample_list(non_200, 3)}")
+    }
+    if !redirected.is_empty() {
+        parts.push("redirected (${redirected.len()}): ${format_sample_list(redirected, 3)}")
+    }
+    if !noindex.is_empty() {
+        parts.push("noindex (${noindex.len()}): ${format_sample_list(noindex, 3)}")
+    }
+    if !canonical_mismatch.is_empty() {
+        parts.push("canonical mismatch (${canonical_mismatch.len()}): ${format_sample_list(canonical_mismatch, 3)}")
+    }
+    let sev = if !non_200.is_empty() || !noindex.is_empty() {
+        Severity.Error
+    } else {
+        Severity.Warning
+    }
+    make_check(
+        "site-sitemap-health",
+        Category.Technical,
+        sev,
+        "Sitemap contains unhealthy URLs",
+        "Audited $total sitemap URL(s): ${std.text.join(parts, "; ")}.",
+        "Keep only final, indexable HTTP 200 canonical URLs in /sitemap.xml; remove erroring, redirecting, noindex, or non-canonical URLs.",
+    )
+}
+
 pub fn resolve_recorded_target(target: str, url_override: str) -> str {
     if target == "-" && !url_override.trim().is_empty() {
         url_override.trim()
@@ -1186,7 +1358,9 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
     let html = ""
     let fetched_final_url = ""
     let fetched_redirects: u64 = 0
-    if is_http_url(cfg.target) {
+    let fetched_status: u64 = 0
+    let is_live_http = is_http_url(cfg.target)
+    if is_live_http {
         let resp = fetch_http(cfg.target) catch {
             FetchError { message } => {
                 std.sys.Stdio.eprintln("vrakhir error: $message")
@@ -1200,6 +1374,7 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         html = resp.body
         fetched_final_url = resp.final_url
         fetched_redirects = resp.num_redirects
+        fetched_status = resp.status_code
     } else {
         html = load_html(cfg.target) catch {
             FetchError { message } => {
@@ -1213,7 +1388,7 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         cfg.url.clone()
     } else if !fetched_final_url.is_empty() {
         fetched_final_url.clone()
-    } else if is_http_url(cfg.target) {
+    } else if is_live_http {
         cfg.target.clone()
     } else {
         ""
@@ -1226,19 +1401,98 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         lang: cfg.lang.clone(),
     }
     let recorded_target = resolve_recorded_target(cfg.target, cfg.url)
-    let report = audit_html_document(recorded_target, html, opts)
-    if redirect_check_for_hops(fetched_redirects, fetched_final_url) is .Some(rc) {
-        let updated_checks: Vec<CheckResult> = [move rc]
-        for c in report.checks {
-            updated_checks.push(c.clone())
+    let report = if !is_live_http {
+        audit_html_document(recorded_target, html, opts)
+    } else {
+        let audited = audit_html_document_with_meta(recorded_target, html, opts)
+        let r = audited.report
+        let extra_checks: Vec<CheckResult> = []
+        if redirect_check_for_hops(fetched_redirects, fetched_final_url) is .Some(rc) {
+            extra_checks.push(move rc)
         }
-        let updated_score = score_checks(updated_checks)
-        report = AuditReport {
-            target: report.target,
-            lang: report.lang,
-            word_count: report.word_count,
-            score: updated_score,
-            checks: updated_checks,
+
+        let canon = audited.canonical.trim()
+        let og_img = audited.og_image.trim()
+        let probe_urls: Vec<str> = []
+        let canon_known: Option<HttpProbeMeta> = .None
+        if is_valid_http_url(canon) {
+            if canonical_urls_match(canon, cfg.target) {
+                canon_known = .Some(HttpProbeMeta {
+                    status_code: fetched_status,
+                    num_redirects: fetched_redirects,
+                    final_url: fetched_final_url.clone(),
+                })
+            } else if canonical_urls_match(canon, effective_url) && fetched_redirects == 0 {
+                canon_known = .Some(HttpProbeMeta {
+                    status_code: fetched_status,
+                    num_redirects: 0,
+                    final_url: effective_url.clone(),
+                })
+            } else {
+                probe_urls.push(canon.clone())
+            }
+        }
+        if !cfg.no_link_check && is_valid_http_url(og_img) && !probe_urls.contains(og_img) {
+            probe_urls.push(og_img.clone())
+        }
+
+        let probe_map: Map<str, HttpProbeMeta> = if probe_urls.is_empty() {
+            Map.new()
+        } else {
+            probe_http_meta_batch(probe_urls)
+        }
+
+        if is_valid_http_url(canon) {
+            let meta = match canon_known {
+                .Some(m) => m,
+                .None => match probe_map.lookup(canon) {
+                    .Some(m) => m,
+                    .None => HttpProbeMeta { status_code: 0, num_redirects: 0, final_url: canon.clone() },
+                },
+            }
+            if canonical_target_check(canon, meta) is .Some(cc) {
+                extra_checks.push(move cc)
+            }
+        }
+
+        if !cfg.no_link_check && is_valid_http_url(og_img) {
+            let og_status = match probe_map.lookup(og_img) {
+                .Some(m) => m.status_code,
+                .None => 0,
+            }
+            if og_image_status_check(og_img, og_status) is .Some(oc) {
+                extra_checks.push(move oc)
+            }
+        }
+
+        if cfg.probe_ai_bots && fetched_status == 200 {
+            let robots_opt = fetch_site_resource(effective_url, "/robots.txt")
+            let has_robots = robots_opt is .Some(_)
+            let allowed_bots = allowed_key_ai_crawlers(robots_opt)
+            if !allowed_bots.is_empty() {
+                let bot_results = probe_ai_bots_parallel(effective_url, allowed_bots)
+                if check_ai_crawler_waf_blocks(fetched_status, allowed_bots, bot_results, has_robots) is .Some(wc) {
+                    extra_checks.push(move wc)
+                }
+            }
+        }
+
+        if !extra_checks.is_empty() {
+            let updated_checks: Vec<CheckResult> = []
+            append_checks(mut extra_checks, mut updated_checks)
+            for c in r.checks {
+                updated_checks.push(c.clone())
+            }
+            let updated_score = score_checks(updated_checks)
+            AuditReport {
+                target: r.target,
+                lang: r.lang,
+                word_count: r.word_count,
+                score: updated_score,
+                checks: updated_checks,
+            }
+        } else {
+            r
         }
     }
 
@@ -1283,11 +1537,20 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
 
     if is_http_url(cfg.target) {
         let robots_opt = fetch_site_resource(cfg.target, "/robots.txt")
+        let has_robots = false
+        let allowed_ai_bots: Vec<str> = []
         if robots_opt is .Some(robots_txt) {
+            has_robots = true
+            if cfg.probe_ai_bots {
+                allowed_ai_bots = allowed_key_ai_crawlers(.Some(robots_txt.clone()))
+            }
             for c in check_robots_txt(robots_txt) {
                 all_checks.push(c.clone())
             }
         } else {
+            if cfg.probe_ai_bots {
+                allowed_ai_bots = allowed_key_ai_crawlers(.None)
+            }
             all_checks.push(make_check(
                 "aeo-robots-missing",
                 Category.Aeo,
@@ -1326,12 +1589,16 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         }
 
         let page_urls: Vec<str> = []
+        let from_sitemap = false
         let sitemap_opt = fetch_site_resource(cfg.target, "/sitemap.xml")
         if sitemap_opt is .Some(sitemap_xml) {
             for c in check_sitemap_xml(sitemap_xml, "") {
                 all_checks.push(c.clone())
             }
             page_urls = collect_sitemap_page_urls(sitemap_xml, cfg.max_pages)
+            if !page_urls.is_empty() {
+                from_sitemap = true
+            }
         } else {
             all_checks.push(make_check(
                 "aeo-sitemap-missing",
@@ -1348,11 +1615,29 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         }
 
         let fetched = fetch_http_batch(page_urls)
+        let fetched_meta: Map<str, HttpProbeMeta> = Map.new()
+        let canon_labels: Vec<str> = []
+        let canon_urls: Vec<str> = []
+        let og_labels: Vec<str> = []
+        let og_urls: Vec<str> = []
+        let sm_non_200: Vec<str> = []
+        let sm_redirected: Vec<str> = []
+        let sm_noindex: Vec<str> = []
+        let sm_canonical_mismatch: Vec<str> = []
+        let bot_probe_target = ""
+
         for idx in 0..page_urls.len() {
             let page_url = page_urls[idx]
             let resp = match fetched[idx] {
                 .Ok(r) => r,
                 .Err(FetchError { message }) => {
+                    fetched_meta.insert(
+                        page_url.clone(),
+                        HttpProbeMeta { status_code: 0, num_redirects: 0, final_url: page_url.clone() },
+                    )
+                    if from_sitemap {
+                        sm_non_200.push(page_url.clone())
+                    }
                     all_checks.push(make_check(
                         "$page_url:fetch-error",
                         Category.Technical,
@@ -1363,6 +1648,36 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     ))
                     continue
                 },
+            }
+            let effective_page_url = if !resp.final_url.is_empty() { resp.final_url.clone() } else { page_url.clone() }
+            fetched_meta.insert(
+                page_url.clone(),
+                HttpProbeMeta {
+                    status_code: resp.status_code,
+                    num_redirects: resp.num_redirects,
+                    final_url: effective_page_url.clone(),
+                },
+            )
+            if resp.status_code == 200 && resp.num_redirects == 0 && !fetched_meta.contains(effective_page_url) {
+                fetched_meta.insert(
+                    effective_page_url.clone(),
+                    HttpProbeMeta {
+                        status_code: 200,
+                        num_redirects: 0,
+                        final_url: effective_page_url.clone(),
+                    },
+                )
+            }
+            if resp.status_code == 200 && (bot_probe_target.is_empty() || canonical_urls_match(page_url, cfg.target)) {
+                bot_probe_target = effective_page_url.clone()
+            }
+            if from_sitemap {
+                if resp.status_code != 200 {
+                    sm_non_200.push(page_url.clone())
+                }
+                if resp.num_redirects > 0 {
+                    sm_redirected.push(page_url.clone())
+                }
             }
             if !is_html_content_type(resp.content_type) {
                 all_checks.push(make_check(
@@ -1376,27 +1691,116 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 continue
             }
             let html = resp.body
-            let effective_page_url = if !resp.final_url.is_empty() { resp.final_url.clone() } else { page_url.clone() }
             if redirect_check_for_hops(resp.num_redirects, effective_page_url) is .Some(rc) {
                 let rc_vec: Vec<CheckResult> = [move rc]
                 prefix_page_checks_move(page_url, mut rc_vec, mut all_checks)
             }
             let page_input = SitePageInput {
                 html: move html,
-                base_url: move effective_page_url,
+                base_url: effective_page_url.clone(),
                 page_url: page_url.clone(),
                 check_label: page_url.clone(),
             }
-            let summary = audit_site_page(
-                page_input,
-                mut detected_lang,
-                mut lang_set,
-                mut total_words,
-                mut all_checks,
-                mut page_terms,
-                mut resolved_links,
-            )
-            summaries.push(move summary)
+            let res = audit_site_page_pure(page_input)
+            if !lang_set {
+                detected_lang = res.lang.clone()
+                lang_set = true
+            }
+            total_words += res.word_count
+            append_checks(mut res.checks, mut all_checks)
+            page_terms.push(std.mem.replace(mut res.prominent_terms, []))
+            resolved_links.push(std.mem.replace(mut res.resolved_links, []))
+            summaries.push(res.summary)
+
+            let canon = res.canonical.trim()
+            if from_sitemap {
+                if res.is_noindex {
+                    sm_noindex.push(page_url.clone())
+                }
+                if is_valid_http_url(canon) && !canonical_urls_match(canon, effective_page_url) {
+                    sm_canonical_mismatch.push(page_url.clone())
+                }
+            }
+            if is_valid_http_url(canon) {
+                canon_labels.push(page_url.clone())
+                canon_urls.push(move canon)
+            }
+            if !cfg.no_link_check {
+                let og_img = res.og_image.trim()
+                if is_valid_http_url(og_img) {
+                    og_labels.push(page_url.clone())
+                    og_urls.push(move og_img)
+                }
+            }
+        }
+
+        if from_sitemap {
+            all_checks.push(build_sitemap_health_check(
+                page_urls.len(),
+                sm_non_200,
+                sm_redirected,
+                sm_noindex,
+                sm_canonical_mismatch,
+            ))
+        }
+
+        // Batch-probe external canonical targets and og:image URLs in a single curl --parallel call
+        let probe_urls: Vec<str> = []
+        for u in canon_urls {
+            if !fetched_meta.contains(u) && !probe_urls.contains(u) {
+                probe_urls.push(u.clone())
+            }
+        }
+        if !cfg.no_link_check {
+            for u in og_urls {
+                if !fetched_meta.contains(u) && !probe_urls.contains(u) {
+                    probe_urls.push(u.clone())
+                }
+            }
+        }
+        let probe_map: Map<str, HttpProbeMeta> = if probe_urls.is_empty() {
+            Map.new()
+        } else {
+            probe_http_meta_batch(probe_urls)
+        }
+
+        for i in 0..canon_urls.len() {
+            let cu = canon_urls[i]
+            let meta = match fetched_meta.lookup(cu) {
+                .Some(m) => m,
+                .None => match probe_map.lookup(cu) {
+                    .Some(m) => m,
+                    .None => HttpProbeMeta { status_code: 0, num_redirects: 0, final_url: cu.clone() },
+                },
+            }
+            if canonical_target_check(cu, meta) is .Some(cc) {
+                let cc_vec: Vec<CheckResult> = [move cc]
+                prefix_page_checks_move(canon_labels[i], mut cc_vec, mut all_checks)
+            }
+        }
+
+        if !cfg.no_link_check {
+            for i in 0..og_urls.len() {
+                let ou = og_urls[i]
+                let og_status = match fetched_meta.lookup(ou) {
+                    .Some(m) => m.status_code,
+                    .None => match probe_map.lookup(ou) {
+                        .Some(m) => m.status_code,
+                        .None => 0,
+                    },
+                }
+                if og_image_status_check(ou, og_status) is .Some(oc) {
+                    let oc_vec: Vec<CheckResult> = [move oc]
+                    prefix_page_checks_move(og_labels[i], mut oc_vec, mut all_checks)
+                }
+            }
+        }
+
+        if cfg.probe_ai_bots && !bot_probe_target.is_empty() && !allowed_ai_bots.is_empty() {
+            let bot_results = probe_ai_bots_parallel(bot_probe_target, allowed_ai_bots)
+            if check_ai_crawler_waf_blocks(200, allowed_ai_bots, bot_results, has_robots) is .Some(wc) {
+                all_checks.push(move wc)
+            }
         }
     } else {
         let flavor = std.path.host_flavor()

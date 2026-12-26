@@ -267,3 +267,73 @@ test "aeo-markdown-twin emits good when alternate text/markdown link is present 
     let checks_plain = run_page_aeo_checks(doc_plain)
     assert find_aeo_check(checks_plain, "aeo-markdown-twin") is .None
 }
+
+test "allowed_key_ai_crawlers respects robots.txt and defaults to all allowed when missing" {
+    let default_bots = allowed_key_ai_crawlers(.None)
+    assert default_bots.len() == 4
+    assert default_bots.contains("GPTBot")
+    assert default_bots.contains("ClaudeBot")
+    assert default_bots.contains("PerplexityBot")
+    assert default_bots.contains("OAI-SearchBot")
+
+    let empty_bots = allowed_key_ai_crawlers(.Some("   "))
+    assert empty_bots.len() == 4
+
+    let selective = """
+User-agent: *
+Allow: /
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: PerplexityBot
+Disallow: /
+"""
+    let allowed = allowed_key_ai_crawlers(.Some(selective))
+    assert allowed.len() == 2
+    assert allowed.contains("ClaudeBot")
+    assert allowed.contains("OAI-SearchBot")
+    assert !allowed.contains("GPTBot")
+    assert !allowed.contains("PerplexityBot")
+
+    let deny_all_except_claude = """
+User-agent: *
+Disallow: /
+
+User-agent: ClaudeBot
+Allow: /
+"""
+    let only_claude = allowed_key_ai_crawlers(.Some(deny_all_except_claude))
+    assert only_claude.len() == 1
+    assert only_claude[0] == "ClaudeBot"
+}
+
+test "check_ai_crawler_waf_blocks flags robots.txt vs CDN/WAF contradiction" {
+    let allowed: Vec<str> = ["GPTBot", "ClaudeBot", "PerplexityBot", "OAI-SearchBot"]
+    let ok_probes: Vec<BotProbeResult> = [
+        BotProbeResult { bot: "GPTBot", status_code: 200, cf_mitigated: "" },
+        BotProbeResult { bot: "ClaudeBot", status_code: 200, cf_mitigated: "" },
+    ]
+    let good_res = check_ai_crawler_waf_blocks(200, allowed, ok_probes, true)
+    assert good_res is .Some(c) && c.id == "aeo-crawler-waf-block" && c.severity == "good"
+
+    let blocked_probes: Vec<BotProbeResult> = [
+        BotProbeResult { bot: "GPTBot", status_code: 403, cf_mitigated: "challenge" },
+        BotProbeResult { bot: "ClaudeBot", status_code: 429, cf_mitigated: "" },
+        BotProbeResult { bot: "PerplexityBot", status_code: 503, cf_mitigated: "" },
+        BotProbeResult { bot: "OAI-SearchBot", status_code: 200, cf_mitigated: "" },
+    ]
+    let warn_res = check_ai_crawler_waf_blocks(200, allowed, blocked_probes, true)
+    assert warn_res is .Some(c)
+        && c.id == "aeo-crawler-waf-block"
+        && c.severity == "warning"
+        && c.detail.contains("GPTBot")
+        && c.detail.contains("ClaudeBot")
+        && c.detail.contains("PerplexityBot")
+        && !c.detail.contains("OAI-SearchBot")
+        && c.detail.contains("User-Agent")
+        && !c.fix.is_empty()
+
+    // Non-200 normal fetch does not emit contradiction
+    assert check_ai_crawler_waf_blocks(500, allowed, blocked_probes, true) is .None
+}

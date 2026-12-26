@@ -176,6 +176,143 @@ pub fn probe_http_status(url: str) -> u64 needs { std.sys.Process } {
     }
 }
 
+pub struct HttpProbeMeta {
+    pub status_code: u64,
+    pub num_redirects: u64,
+    pub final_url: str,
+}
+
+pub fn parse_batch_probe_lines(raw: str) -> Map<str, HttpProbeMeta> {
+    let out: Map<str, HttpProbeMeta> = Map.new()
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = trimmed.split("\t")
+        if parts.len() >= 3 {
+            let url = parts[0].trim()
+            let code = std.num.parse_u64(parts[1].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            let redirects = std.num.parse_u64(parts[2].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            let final_url = if parts.len() >= 4 {
+                parts[3].trim()
+            } else {
+                url.clone()
+            }
+            if !url.is_empty() {
+                out.insert(
+                    move url,
+                    HttpProbeMeta {
+                        status_code: code,
+                        num_redirects: redirects,
+                        final_url: move final_url,
+                    },
+                )
+            }
+        }
+    }
+    out
+}
+
+pub fn probe_http_meta_batch(urls: Vec<str>) -> Map<str, HttpProbeMeta> needs { std.sys.Process } {
+    if urls.is_empty() {
+        return Map.new()
+    }
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    if urls.len() > 1 {
+        std.sys.arg(mut cmd, "--parallel")
+        std.sys.arg(mut cmd, "--parallel-max")
+        std.sys.arg(mut cmd, "8")
+    }
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "8")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "%{url}\t%{http_code}\t%{num_redirects}\t%{url_effective}\n")
+    for u in urls {
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, "/dev/null")
+        std.sys.arg(mut cmd, u)
+    }
+    let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => output.stdout,
+        std.sys.IoError { .. } => return Map.new(),
+    }
+    parse_batch_probe_lines(stdout)
+}
+
+pub fn parse_bot_probe_lines(raw: str) -> Vec<BotProbeResult> {
+    let out: Vec<BotProbeResult> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = trimmed.split("\t")
+        if parts.len() >= 2 {
+            let bot = parts[0].trim()
+            let code = std.num.parse_u64(parts[1].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            let cf = if parts.len() >= 3 {
+                parts[2].trim()
+            } else {
+                ""
+            }
+            if !bot.is_empty() {
+                out.push(BotProbeResult {
+                    bot: move bot,
+                    status_code: code,
+                    cf_mitigated: move cf,
+                })
+            }
+        }
+    }
+    out
+}
+
+pub fn probe_ai_bots_parallel(url: str, bots: Vec<str>) -> Vec<BotProbeResult> needs { std.sys.Process } {
+    if bots.is_empty() || !is_http_url(url) {
+        return []
+    }
+    let cmd = std.sys.command("curl")
+    if bots.len() > 1 {
+        std.sys.arg(mut cmd, "--parallel")
+        std.sys.arg(mut cmd, "--parallel-max")
+        std.sys.arg(mut cmd, "8")
+    }
+    for i in 0..bots.len() {
+        if i > 0 {
+            std.sys.arg(mut cmd, "--next")
+        }
+        let bot = bots[i]
+        std.sys.arg(mut cmd, "-sS")
+        std.sys.arg(mut cmd, "-L")
+        std.sys.arg(mut cmd, "--max-time")
+        std.sys.arg(mut cmd, "6")
+        std.sys.arg(mut cmd, "-A")
+        std.sys.arg(mut cmd, bot)
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, "/dev/null")
+        std.sys.arg(mut cmd, "-w")
+        std.sys.arg(mut cmd, "${bot}\t%{http_code}\t%header{cf-mitigated}\n")
+        std.sys.arg(mut cmd, url)
+    }
+    let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => output.stdout,
+        std.sys.IoError { .. } => return [],
+    }
+    parse_bot_probe_lines(stdout)
+}
+
 pub struct BatchFetchMeta {
     pub status_code: u64,
     pub content_type: str,
