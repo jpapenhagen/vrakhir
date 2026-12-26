@@ -606,3 +606,29 @@ test "site-internal-link-suggestions filters URL, host, and numeric noise" {
     }
     assert c_sugg.severity == "good"
 }
+
+test "seo-social-meta warns on relative og:image or og:url" {
+    let html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Social Meta Validation Test Page</title>
+    <meta property="og:title" content="Social Meta Validation">
+    <meta property="og:description" content="Testing relative social URLs.">
+    <meta property="og:image" content="/images/relative-og.jpg">
+    <meta property="og:url" content="/relative-page">
+    <meta name="twitter:card" content="summary_large_image">
+</head>
+<body><h1>Test</h1><p>Body text.</p></body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/relative-page")
+    let checks = run_seo_checks(doc, default_audit_options())
+    let .Some(c) = seo_find_check(checks, "seo-social-meta") else {
+        assert false
+        return
+    }
+    assert c.severity == "warning"
+    assert c.detail.contains("og:image")
+    assert c.detail.contains("og:url")
+}

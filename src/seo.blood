@@ -1275,40 +1275,54 @@ priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>)
 
     // Social: Open Graph + Twitter Card
     let missing_social: Vec<str> = []
+    let invalid_social: Vec<str> = []
     if doc.og_title.trim().is_empty() {
         missing_social.push("og:title")
     }
     if doc.og_description.trim().is_empty() {
         missing_social.push("og:description")
     }
-    if doc.og_image.trim().is_empty() {
+    let og_img = doc.og_image.trim()
+    if og_img.is_empty() {
         missing_social.push("og:image")
+    } else if !is_valid_http_url(og_img) {
+        invalid_social.push("og:image ('$og_img')")
     }
-    if doc.og_url.trim().is_empty() {
+    let og_u = doc.og_url.trim()
+    if og_u.is_empty() {
         missing_social.push("og:url")
+    } else if !is_valid_http_url(og_u) {
+        invalid_social.push("og:url ('$og_u')")
     }
     if doc.twitter_card.trim().is_empty() {
         missing_social.push("twitter:card")
     }
 
-    if missing_social.is_empty() {
+    if missing_social.is_empty() && invalid_social.is_empty() {
         out.push(make_check(
             "seo-social-meta",
             Category.Technical,
             Severity.Good,
             "Social metadata is complete",
-            "All required Open Graph (og:title, og:description, og:image, og:url) and twitter:card tags are present.",
+            "All required Open Graph (og:title, og:description, og:image, og:url) and twitter:card tags are present with absolute URLs.",
             "",
         ))
     } else {
-        let miss_str = std.text.join(missing_social, ", ")
+        let issues: Vec<str> = []
+        if !missing_social.is_empty() {
+            issues.push("missing: ${std.text.join(missing_social, ", ")}")
+        }
+        if !invalid_social.is_empty() {
+            issues.push("non-absolute URLs: ${std.text.join(invalid_social, ", ")}")
+        }
+        let detail = "Social meta issues (${std.text.join(issues, "; ")})."
         out.push(make_check(
             "seo-social-meta",
             Category.Technical,
             Severity.Warning,
-            "Incomplete social metadata",
-            "Missing social meta tags: $miss_str.",
-            "Add the missing Open Graph and Twitter Card meta tags for clean social previews.",
+            "Incomplete or invalid social metadata",
+            detail,
+            "Populate all Open Graph and Twitter Card tags and use absolute http(s):// URLs for og:image and og:url.",
         ))
     }
 
