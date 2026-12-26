@@ -660,8 +660,7 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
 }
 
 priv fn write_stdout(s: str) needs { std.sys.Stdio } {
-    let bytes = std.bytes.of_str(s)
-    std.sys.Stdio.write_out(bytes) catch {
+    std.sys.Stdio.write_out(s) catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("vrakhir: failed to write to stdout"),
     }
 }
@@ -684,16 +683,104 @@ priv fn resolve_project_name(override_name: str) -> str needs { std.sys.Env, std
     "default"
 }
 
-priv fn prefix_page_checks(page_label: str, checks: Vec<CheckResult>, mut out: Vec<CheckResult>) {
-    for c in checks {
+priv fn append_checks(mut checks: Vec<CheckResult>, mut out: Vec<CheckResult>) {
+    let n = checks.len()
+    out.reserve(n)
+    for i in 0..n {
         out.push(CheckResult {
-            id: "$page_label:${c.id}",
-            category: c.category.clone(),
-            severity: c.severity.clone(),
-            title: c.title.clone(),
-            detail: c.detail.clone(),
-            fix: c.fix.clone(),
+            id: std.mem.replace(mut checks[i].id, ""),
+            category: std.mem.replace(mut checks[i].category, ""),
+            severity: std.mem.replace(mut checks[i].severity, ""),
+            title: std.mem.replace(mut checks[i].title, ""),
+            detail: std.mem.replace(mut checks[i].detail, ""),
+            fix: std.mem.replace(mut checks[i].fix, ""),
         })
+    }
+}
+
+priv fn prefix_page_checks(page_label: str, checks: Vec<CheckResult>, mut out: Vec<CheckResult>) {
+    let n = checks.len()
+    out.reserve(n)
+    for i in 0..n {
+        out.push(CheckResult {
+            id: "$page_label:${checks[i].id}",
+            category: checks[i].category.clone(),
+            severity: checks[i].severity.clone(),
+            title: checks[i].title.clone(),
+            detail: checks[i].detail.clone(),
+            fix: checks[i].fix.clone(),
+        })
+    }
+}
+
+priv fn prefix_page_checks_move(page_label: str, mut checks: Vec<CheckResult>, mut out: Vec<CheckResult>) {
+    let n = checks.len()
+    out.reserve(n)
+    for i in 0..n {
+        let id = "$page_label:${checks[i].id}"
+        out.push(CheckResult {
+            id: move id,
+            category: std.mem.replace(mut checks[i].category, ""),
+            severity: std.mem.replace(mut checks[i].severity, ""),
+            title: std.mem.replace(mut checks[i].title, ""),
+            detail: std.mem.replace(mut checks[i].detail, ""),
+            fix: std.mem.replace(mut checks[i].fix, ""),
+        })
+    }
+}
+
+priv struct SitePageInput {
+    html: str,
+    base_url: str,
+    page_url: str,
+    check_label: str,
+}
+
+priv fn audit_site_page(
+    input: SitePageInput,
+    mut detected_lang: str,
+    mut lang_set: bool,
+    mut total_words: u64,
+    mut all_checks: Vec<CheckResult>,
+) -> SitePageSummary {
+    let base_opts = default_audit_options()
+    let opts = AuditOptions {
+        url: if !input.base_url.is_empty() { input.base_url.clone() } else { input.page_url.clone() },
+        keyphrases: base_opts.keyphrases,
+        synonyms: base_opts.synonyms,
+        lang: base_opts.lang,
+    }
+    let doc = parse_document(input.html, input.base_url)
+    let plang = detect_language(doc, opts)
+    if !lang_set {
+        detected_lang = plang.clone()
+        lang_set = true
+    }
+    let eff = AuditOptions {
+        url: input.page_url.clone(),
+        keyphrases: [],
+        synonyms: [],
+        lang: move plang,
+    }
+    let seo_checks = run_seo_checks(doc, eff)
+    prefix_page_checks_move(input.check_label, mut seo_checks, mut all_checks)
+    let read_checks = run_readability_checks(doc, eff)
+    prefix_page_checks_move(input.check_label, mut read_checks, mut all_checks)
+    let aeo_checks = run_page_aeo_checks(doc)
+    prefix_page_checks_move(input.check_label, mut aeo_checks, mut all_checks)
+
+    let wc = count_words(doc.body_text)
+    total_words += wc
+    let h1 = extract_first_h1(doc)
+    let internal_links = extract_internal_links(doc)
+    SitePageSummary {
+        url: input.page_url.clone(),
+        title: std.mem.replace(mut doc.title, ""),
+        h1: move h1,
+        meta_description: std.mem.replace(mut doc.meta_description, ""),
+        internal_links: move internal_links,
+        body_text: std.mem.replace(mut doc.body_text, ""),
+        word_count: wc,
     }
 }
 
@@ -1075,42 +1162,23 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             let html = resp.body
             let effective_page_url = if !resp.final_url.is_empty() { resp.final_url.clone() } else { page_url.clone() }
             if redirect_check_for_hops(resp.num_redirects, effective_page_url) is .Some(rc) {
-                prefix_page_checks(page_url, [move rc], mut all_checks)
+                let rc_vec: Vec<CheckResult> = [move rc]
+                prefix_page_checks_move(page_url, mut rc_vec, mut all_checks)
             }
-            let base_opts = default_audit_options()
-            let opts = AuditOptions {
-                url: effective_page_url.clone(),
-                keyphrases: base_opts.keyphrases,
-                synonyms: base_opts.synonyms,
-                lang: base_opts.lang,
+            let page_input = SitePageInput {
+                html: move html,
+                base_url: move effective_page_url,
+                page_url: page_url.clone(),
+                check_label: page_url.clone(),
             }
-            let doc = parse_document(html, effective_page_url)
-            let plang = detect_language(doc, opts)
-            if !lang_set {
-                detected_lang = plang.clone()
-                lang_set = true
-            }
-            let eff = AuditOptions {
-                url: page_url.clone(),
-                keyphrases: [],
-                synonyms: [],
-                lang: plang,
-            }
-            prefix_page_checks(page_url, run_seo_checks(doc, eff), mut all_checks)
-            prefix_page_checks(page_url, run_readability_checks(doc, eff), mut all_checks)
-            prefix_page_checks(page_url, run_page_aeo_checks(doc), mut all_checks)
-
-            let wc = count_words(doc.body_text)
-            total_words += wc
-            summaries.push(SitePageSummary {
-                url: page_url.clone(),
-                title: doc.title.clone(),
-                h1: extract_first_h1(doc),
-                meta_description: doc.meta_description.clone(),
-                internal_links: extract_internal_links(doc),
-                body_text: doc.body_text.clone(),
-                word_count: wc,
-            })
+            let summary = audit_site_page(
+                page_input,
+                mut detected_lang,
+                mut lang_set,
+                mut total_words,
+                mut all_checks,
+            )
+            summaries.push(move summary)
         }
     } else {
         let flavor = std.path.host_flavor()
@@ -1173,6 +1241,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             return 2
         }
 
+        all_checks.reserve(files.len() * 32)
+        summaries.reserve(files.len())
         for file_path in files {
             let html = std.sys.Fs.read_text(file_path) catch {
                 std.sys.IoError { .. } => {
@@ -1186,46 +1256,25 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             }
             let rel = std.path.relative(cfg.target, file_path)
             let page_url = if rel.starts_with("/") { rel.clone() } else { "/$rel" }
-            let base_opts = default_audit_options()
-            let opts = AuditOptions {
-                url: page_url.clone(),
-                keyphrases: base_opts.keyphrases,
-                synonyms: base_opts.synonyms,
-                lang: base_opts.lang,
+            let page_input = SitePageInput {
+                html: move html,
+                base_url: "",
+                page_url: move page_url,
+                check_label: move rel,
             }
-            let doc = parse_document(html, "")
-            let plang = detect_language(doc, opts)
-            if !lang_set {
-                detected_lang = plang.clone()
-                lang_set = true
-            }
-            let eff = AuditOptions {
-                url: page_url.clone(),
-                keyphrases: [],
-                synonyms: [],
-                lang: plang,
-            }
-            prefix_page_checks(rel, run_seo_checks(doc, eff), mut all_checks)
-            prefix_page_checks(rel, run_readability_checks(doc, eff), mut all_checks)
-            prefix_page_checks(rel, run_page_aeo_checks(doc), mut all_checks)
-
-            let wc = count_words(doc.body_text)
-            total_words += wc
-            summaries.push(SitePageSummary {
-                url: page_url,
-                title: doc.title.clone(),
-                h1: extract_first_h1(doc),
-                meta_description: doc.meta_description.clone(),
-                internal_links: extract_internal_links(doc),
-                body_text: doc.body_text.clone(),
-                word_count: wc,
-            })
+            let summary = audit_site_page(
+                page_input,
+                mut detected_lang,
+                mut lang_set,
+                mut total_words,
+                mut all_checks,
+            )
+            summaries.push(move summary)
         }
     }
 
-    for c in run_site_seo_checks(summaries) {
-        all_checks.push(c.clone())
-    }
+    let site_checks = run_site_seo_checks(summaries)
+    append_checks(mut site_checks, mut all_checks)
     if !summaries.is_empty() && !cfg.no_link_check {
         let broken_check = if is_http_url(cfg.target) {
             check_site_broken_links_http(cfg.target, summaries)
@@ -1234,6 +1283,7 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         }
         all_checks.push(move broken_check)
     }
+    summaries.clear()
 
     let score = score_checks(all_checks)
     let report = AuditReport {

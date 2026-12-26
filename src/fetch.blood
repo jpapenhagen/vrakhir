@@ -13,8 +13,33 @@ pub struct HttpResponse {
 }
 
 pub fn is_http_url(target: str) -> bool {
-    let lower = to_ascii_lower(target.trim())
-    lower.starts_with("http://") || lower.starts_with("https://")
+    let b: [u8] = target
+    let n = b.len()
+    let s: u64 = 0
+    while s < n && is_ascii_space(b[s]) {
+        s += 1
+    }
+    if s + 7 > n {
+        return false
+    }
+    let c0 = b[s]
+    if c0 != 104 && c0 != 72 {
+        return false
+    }
+    let c1 = b[s + 1]
+    let c2 = b[s + 2]
+    let c3 = b[s + 3]
+    if (c1 != 116 && c1 != 84) || (c2 != 116 && c2 != 84) || (c3 != 112 && c3 != 80) {
+        return false
+    }
+    let c4 = b[s + 4]
+    if c4 == 58 {
+        b[s + 5] == 47 && b[s + 6] == 47
+    } else if (c4 == 115 || c4 == 83) && s + 8 <= n {
+        b[s + 5] == 58 && b[s + 6] == 47 && b[s + 7] == 47
+    } else {
+        false
+    }
 }
 
 pub fn origin_of_url(url: str) -> str {
@@ -382,7 +407,7 @@ pub fn load_html(target: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let bytes = std.sys.Stdio.read_all_bytes(5242880) catch {
             std.sys.IoError { .. } => fail FetchError { message: "failed to read HTML from stdin" },
         }
-        let text = bytes.to_str() catch {
+        let text = std.bytes.Bytes.into_str(move bytes) catch {
             std.Malformed { .. } => fail FetchError { message: "stdin is not valid UTF-8" },
         }
         return text

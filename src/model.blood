@@ -195,17 +195,29 @@ pub fn default_audit_options() -> AuditOptions {
 }
 
 pub fn to_ascii_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let n = s.len()
+    let b: [u8] = s
+    let n = b.len()
+    let has_upper = for i in 0..n {
+        let c = b[i]
+        if c >= 65 && c <= 90 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_upper {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
     for i in 0..n {
-        let b = s.byte(i)
-        if b >= 65 && b <= 90 {
-            out.push_byte(b + 32)
+        let c = b[i]
+        if c >= 65 && c <= 90 {
+            out.push_byte(c + 32)
         } else {
-            out.push_byte(b)
+            out.push_byte(c)
         }
     }
-    out.to_str() catch { std.Malformed { .. } => s.clone() }
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 pub fn is_ascii_space(b: u8) -> bool {
@@ -213,38 +225,64 @@ pub fn is_ascii_space(b: u8) -> bool {
 }
 
 pub fn normalize_whitespace(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    let n = s.len()
-    let in_space = true
-    for i in 0..n {
-        let b = s.byte(i)
-        if is_ascii_space(b) {
+    let b: [u8] = s
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && is_ascii_space(b[start]) {
+        start += 1
+    }
+    let end = n
+    while end > start && is_ascii_space(b[end - 1]) {
+        end -= 1
+    }
+    if start >= end {
+        return ""
+    }
+    let needs_collapse = false
+    let prev_space = false
+    for i in start..end {
+        let c = b[i]
+        if is_ascii_space(c) {
+            if c != 32 || prev_space {
+                needs_collapse = true
+                break
+            }
+            prev_space = true
+        } else {
+            prev_space = false
+        }
+    }
+    if !needs_collapse {
+        return s[start..end].clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(end - start)
+    let in_space = false
+    for i in start..end {
+        let c = b[i]
+        if is_ascii_space(c) {
             if !in_space {
                 out.push_byte(32)
                 in_space = true
             }
         } else {
-            out.push_byte(b)
+            out.push_byte(c)
             in_space = false
         }
     }
-    let res = out.to_str() catch { std.Malformed { .. } => s.clone() }
-    res.trim()
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 pub fn count_words(text: str) -> u64 {
-    let n = text.len()
+    let b: [u8] = text
+    let n = b.len()
     let count: u64 = 0
     let in_word = false
     for i in 0..n {
-        let b = text.byte(i)
-        if is_ascii_space(b) {
+        if is_ascii_space(b[i]) {
             in_word = false
-        } else {
-            if !in_word {
-                count += 1
-                in_word = true
-            }
+        } else if !in_word {
+            count += 1
+            in_word = true
         }
     }
     count
@@ -253,6 +291,8 @@ pub fn count_words(text: str) -> u64 {
 pub fn extract_host(url: str) -> str {
     let trimmed = url.trim()
     let lower = to_ascii_lower(trimmed)
+    let b: [u8] = lower
+    let n = b.len()
     let start: u64 = 0
     if lower.starts_with("https://") {
         start = 8
@@ -263,11 +303,10 @@ pub fn extract_host(url: str) -> str {
     } else {
         return ""
     }
-    let n = lower.len()
     let end = start
     while end < n {
-        let b = lower.byte(end)
-        if b == 47 || b == 63 || b == 35 || b == 58 {
+        let c = b[end]
+        if c == 47 || c == 63 || c == 35 || c == 58 {
             break
         }
         end += 1
@@ -275,10 +314,11 @@ pub fn extract_host(url: str) -> str {
     if end <= start {
         return ""
     }
-    let host = lower[start..end].clone()
-    if host.starts_with("www.") {
-        host[4..host.len()].clone()
-    } else {
-        host
+    if end - start >= 4 && b[start] == 119 && b[start + 1] == 119 && b[start + 2] == 119 && b[start + 3] == 46 {
+        start += 4
     }
+    if end <= start {
+        return ""
+    }
+    lower[start..end].clone()
 }

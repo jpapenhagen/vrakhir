@@ -67,6 +67,15 @@ priv struct GroupedIssue {
 }
 
 priv fn upper_light(light: str) -> str {
+    if light == "green" {
+        return "GREEN"
+    }
+    if light == "orange" {
+        return "ORANGE"
+    }
+    if light == "red" {
+        return "RED"
+    }
     let lower = to_ascii_lower(light)
     if lower == "green" {
         "GREEN"
@@ -78,6 +87,15 @@ priv fn upper_light(light: str) -> str {
 }
 
 priv fn severity_tag(sev: str) -> str {
+    if sev == "error" {
+        return "ERROR"
+    }
+    if sev == "warning" {
+        return "WARN"
+    }
+    if sev == "good" {
+        return "GOOD"
+    }
     let lower = to_ascii_lower(sev)
     if lower == "error" {
         "ERROR"
@@ -373,11 +391,11 @@ pub fn format_report_compact_with_options(
 }
 
 pub fn format_report_json(report: AuditReport) -> str {
-    let raw = std.json.encode(report)
-    let pretty = std.json.format_pretty(raw) catch {
-        std.json.Bad { .. } => raw,
-    }
-    "$pretty\n"
+    let cap = report.checks.len() * 320 + 256
+    let out = std.bytes.Bytes.with_capacity(cap)
+    std.json.encode_pretty_into(report, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+    out.push_byte(10)
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 pub fn format_report_json_with_diff(
@@ -397,11 +415,11 @@ pub fn format_report_json_with_diff(
         checks: report.checks.clone(),
         diff: diff.clone(),
     }
-    let raw = std.json.encode(payload)
-    let pretty = std.json.format_pretty(raw) catch {
-        std.json.Bad { .. } => raw,
-    }
-    "$pretty\n"
+    let cap = report.checks.len() * 320 + 512
+    let out = std.bytes.Bytes.with_capacity(cap)
+    std.json.encode_pretty_into(payload, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+    out.push_byte(10)
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 pub fn format_report_markdown(report: AuditReport, verbose: bool) -> str {
@@ -550,11 +568,10 @@ pub fn format_report_with_diff(
 pub fn format_history(runs: Vec<RunSummary>, fmt: str) -> str {
     let lower = to_ascii_lower(fmt.trim())
     if lower == "json" {
-        let raw = std.json.encode(runs)
-        let pretty = std.json.format_pretty(raw) catch {
-            std.json.Bad { .. } => raw,
-        }
-        return "$pretty\n"
+        let out = std.bytes.Bytes.with_capacity(runs.len() * 256 + 64)
+        std.json.encode_pretty_into(runs, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+        out.push_byte(10)
+        return std.bytes.Bytes.into_str_lossy(move out)
     }
     let out = ""
     let n = runs.len()
@@ -589,11 +606,10 @@ pub fn format_history(runs: Vec<RunSummary>, fmt: str) -> str {
 pub fn format_diff(diff: RunDiff, fmt: str) -> str {
     let lower = to_ascii_lower(fmt.trim())
     if lower == "json" {
-        let raw = std.json.encode(diff)
-        let pretty = std.json.format_pretty(raw) catch {
-            std.json.Bad { .. } => raw,
-        }
-        return "$pretty\n"
+        let out = std.bytes.Bytes.with_capacity(512)
+        std.json.encode_pretty_into(diff, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+        out.push_byte(10)
+        return std.bytes.Bytes.into_str_lossy(move out)
     }
     let out = ""
     if lower == "markdown" || lower == "md" {
