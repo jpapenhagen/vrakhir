@@ -440,14 +440,30 @@ pub fn check_robots_txt(content: str) -> Vec<CheckResult> {
     results
 }
 
-priv fn line_has_markdown_link(line: str) -> bool {
-    let open_b = line.find("[") catch { NotFound { .. } => return false }
-    let close_b = line.find_from("](", open_b + 1) catch { NotFound { .. } => return false }
-    if close_b <= open_b + 1 {
-        return false
+priv fn extract_markdown_link_urls(line: str) -> Vec<str> {
+    let urls: Vec<str> = []
+    let pos: u64 = 0
+    let n = line.len()
+    while pos < n {
+        let open_b = line.find_from("[", pos) catch { NotFound { .. } => break }
+        let close_b = line.find_from("](", open_b + 1) catch { NotFound { .. } => break }
+        if close_b <= open_b + 1 {
+            pos = open_b + 1
+            continue
+        }
+        let close_p = line.find_from(")", close_b + 2) catch { NotFound { .. } => break }
+        if close_p > close_b + 2 {
+            let raw_u = line[(close_b + 2)..close_p].trim()
+            // Strip optional markdown link title after whitespace
+            let sp = raw_u.find(" ") catch { NotFound { .. } => raw_u.len() }
+            let clean_u = raw_u[0..sp].trim()
+            if !clean_u.is_empty() {
+                urls.push(move clean_u)
+            }
+        }
+        pos = close_p + 1
     }
-    let close_p = line.find_from(")", close_b + 2) catch { NotFound { .. } => return false }
-    close_p > close_b + 2
+    urls
 }
 
 pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
@@ -470,6 +486,7 @@ pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
     let link_count: u64 = 0
     let links_under_h2: u64 = 0
     let in_h2 = false
+    let relative_links: Vec<str> = []
 
     for raw in content.lines() {
         let line = raw.trim()
@@ -485,10 +502,18 @@ pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
         } else if line.starts_with("## ") && line.len() > 3 {
             h2_count += 1
             in_h2 = true
-        } else if line_has_markdown_link(line) {
-            link_count += 1
-            if in_h2 {
-                links_under_h2 += 1
+        } else {
+            let line_urls = extract_markdown_link_urls(line)
+            if !line_urls.is_empty() {
+                link_count += line_urls.len()
+                if in_h2 {
+                    links_under_h2 += line_urls.len()
+                }
+                for u in line_urls {
+                    if !is_http_url(u) && relative_links.len() < 5 {
+                        relative_links.push(u.clone())
+                    }
+                }
             }
         }
     }
@@ -560,6 +585,29 @@ pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
             "Found 0 H2 sections and 0 markdown links.",
             "Add '## Docs' or '## Key Pages' sections containing '[Title](url)' links.",
         ))
+    }
+
+    if link_count > 0 {
+        if relative_links.is_empty() {
+            results.push(make_check(
+                "aeo-llms-links",
+                Category.Aeo,
+                Severity.Good,
+                "llms.txt uses absolute URLs",
+                "All $link_count markdown link(s) in llms.txt use absolute http(s):// URLs.",
+                "",
+            ))
+        } else {
+            let joined = std.text.join(relative_links, ", ")
+            results.push(make_check(
+                "aeo-llms-links",
+                Category.Aeo,
+                Severity.Warning,
+                "llms.txt contains relative link URLs",
+                "Found non-absolute markdown link target(s) in llms.txt: $joined.",
+                "Use full absolute https:// URLs in llms.txt so AI agents can fetch links out of context.",
+            ))
+        }
     }
 
     results

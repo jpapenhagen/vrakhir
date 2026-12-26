@@ -214,3 +214,13 @@ Disallow: /
     assert find_aeo_check(checks, "aeo-robots-bytespider") is .Some(c) && c.severity == "warning"
     assert find_aeo_check(checks, "aeo-robots-meta-externalagent") is .Some(c) && c.severity == "warning"
 }
+
+test "check_llms_txt validates absolute URLs in markdown links" {
+    let abs_llms = "# Docs\n> Summary\n## Guides\n- [API](https://example.com/api)\n"
+    let abs_checks = check_llms_txt(abs_llms)
+    assert find_aeo_check(abs_checks, "aeo-llms-links") is .Some(c) && c.severity == "good"
+
+    let rel_llms = "# Docs\n> Summary\n## Guides\n- [API](/docs/api)\n"
+    let rel_checks = check_llms_txt(rel_llms)
+    assert find_aeo_check(rel_checks, "aeo-llms-links") is .Some(c) && c.severity == "warning" && c.detail.contains("/docs/api")
+}
