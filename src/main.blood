@@ -57,6 +57,7 @@ pub struct NoteArgs {
 
 pub enum CliCommand {
     Help,
+    SubHelp(str),
     Version,
     Check(CheckArgs),
     Site(SiteArgs),
@@ -411,6 +412,16 @@ priv fn parse_note_args(args: Vec<str>) -> NoteArgs fails { CliError } {
     }
 }
 
+priv fn has_help_flag(args: Vec<str>) -> bool {
+    let n = args.len()
+    for i in 1..n {
+        if args[i] == "--help" || args[i] == "-h" {
+            return true
+        }
+    }
+    false
+}
+
 pub fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
     if args.is_empty() {
         return CliCommand.Help
@@ -423,18 +434,33 @@ pub fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
         return CliCommand.Version
     }
     if cmd == "check" {
+        if has_help_flag(args) {
+            return CliCommand.SubHelp("check")
+        }
         return CliCommand.Check(parse_check_args(args)?)
     }
     if cmd == "site" {
+        if has_help_flag(args) {
+            return CliCommand.SubHelp("site")
+        }
         return CliCommand.Site(parse_site_args(args)?)
     }
     if cmd == "history" {
+        if has_help_flag(args) {
+            return CliCommand.SubHelp("history")
+        }
         return CliCommand.History(parse_history_args(args)?)
     }
     if cmd == "diff" {
+        if has_help_flag(args) {
+            return CliCommand.SubHelp("diff")
+        }
         return CliCommand.Diff(parse_diff_args(args)?)
     }
     if cmd == "note" {
+        if has_help_flag(args) {
+            return CliCommand.SubHelp("note")
+        }
         return CliCommand.Note(parse_note_args(args)?)
     }
     fail CliError { message: "unknown command '$cmd' (run 'vrakhir --help' for usage)" }
@@ -469,6 +495,60 @@ pub fn help_text() -> str {
     out.push("  0  OK\n")
     out.push("  1  Failed --fail-on threshold\n")
     out.push("  2  CLI usage or IO error\n")
+    out
+}
+
+pub fn subcommand_help_text(cmd: str) -> str {
+    let out = ""
+    if cmd == "check" {
+        out.push("USAGE:\n  vrakhir check <file|url|-> [options]\n\n")
+        out.push("OPTIONS:\n")
+        out.push("  --keyphrase \"k1,k2\"             Focus keyphrases (up to 5, comma-separated)\n")
+        out.push("  --synonyms \"s1,s2\"              Keyphrase synonyms (comma-separated)\n")
+        out.push("  --lang en|es|auto               Language for readability & checks (default: auto)\n")
+        out.push("  --url <url>                     Page or canonical URL for slug & link checks\n")
+        out.push("  --format compact|json|markdown  Output format (default: compact)\n")
+        out.push("  --verbose, -v                   Include passing checks in output\n")
+        out.push("  --fail-on error|warning         Exit 1 if errors (or warnings) are present\n")
+        out.push("  --note \"<text>\"                 Attach a note to the saved run\n")
+        out.push("  --project <name>                Project label for history\n")
+        out.push("  --db <path>                     SQLite DB path\n")
+        out.push("  --no-save                       Do not record this run in vrakhir.db\n")
+        out.push("  --help, -h                      Show this help message\n")
+    } else if cmd == "site" {
+        out.push("USAGE:\n  vrakhir site <base-url|dir> [options]\n\n")
+        out.push("OPTIONS:\n")
+        out.push("  --max-pages N                   Max pages to audit (default: 25)\n")
+        out.push("  --format compact|json|markdown  Output format (default: compact)\n")
+        out.push("  --verbose, -v                   Include passing checks in output\n")
+        out.push("  --fail-on error|warning         Exit 1 if errors (or warnings) are present\n")
+        out.push("  --note \"<text>\"                 Attach a note to the saved run\n")
+        out.push("  --project <name>                Project label for history\n")
+        out.push("  --db <path>                     SQLite DB path\n")
+        out.push("  --no-save                       Do not record this run in vrakhir.db\n")
+        out.push("  --help, -h                      Show this help message\n")
+    } else if cmd == "history" {
+        out.push("USAGE:\n  vrakhir history [target] [options]\n\n")
+        out.push("OPTIONS:\n")
+        out.push("  --project <name>                Filter runs by project\n")
+        out.push("  --limit N                       Max runs to show (default: 20)\n")
+        out.push("  --format compact|json|markdown  Output format (default: compact)\n")
+        out.push("  --db <path>                     SQLite DB path\n")
+        out.push("  --help, -h                      Show this help message\n")
+    } else if cmd == "diff" {
+        out.push("USAGE:\n  vrakhir diff <target | run_a run_b> [options]\n\n")
+        out.push("OPTIONS:\n")
+        out.push("  --format compact|json|markdown  Output format (default: compact)\n")
+        out.push("  --db <path>                     SQLite DB path\n")
+        out.push("  --help, -h                      Show this help message\n")
+    } else if cmd == "note" {
+        out.push("USAGE:\n  vrakhir note <run_id|last> \"<note>\" [options]\n\n")
+        out.push("OPTIONS:\n")
+        out.push("  --db <path>                     SQLite DB path\n")
+        out.push("  --help, -h                      Show this help message\n")
+    } else {
+        return help_text()
+    }
     out
 }
 
@@ -911,6 +991,10 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     match cmd {
         CliCommand.Help => {
             write_stdout(help_text())
+            0
+        },
+        CliCommand.SubHelp(sub) => {
+            write_stdout(subcommand_help_text(sub))
             0
         },
         CliCommand.Version => {

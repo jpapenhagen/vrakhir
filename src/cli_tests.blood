@@ -272,3 +272,21 @@ test "cli_end_to_end_check_and_site_with_history" {
         assert(site_code == 0)
     }
 }
+
+test "cli_subcommand_help_flags_exit_zero" {
+    let subs: Vec<str> = ["check", "site", "history", "diff", "note"]
+    for sub in subs {
+        let c1 = parse_cli_args([sub.clone(), "--help"])?
+        assert(c1 is CliCommand.SubHelp(_))
+        let c2 = parse_cli_args([sub.clone(), "-h"])?
+        assert(c2 is CliCommand.SubHelp(_))
+        let txt = subcommand_help_text(sub)
+        assert(txt.contains("vrakhir $sub"))
+    }
+    provide { std.sys.Host } {
+        for sub in subs {
+            assert(run_cli([sub.clone(), "--help"]) == 0)
+            assert(run_cli([sub.clone(), "-h"]) == 0)
+        }
+    }
+}
