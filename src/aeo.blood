@@ -38,13 +38,62 @@ priv fn is_question_heading(text: str) -> bool {
         || low.starts_with("cuánto ")
 }
 
+priv fn is_qa_schema_type(t: str) -> bool {
+    t == "FAQPage" || t == "HowTo" || t == "QAPage"
+}
+
+priv fn node_has_qa_schema(v: std.json.Value) -> bool {
+    if v.is_object() {
+        if v.get_view("@type") is .Some(tv) {
+            if tv.is_str() {
+                if is_qa_schema_type((tv.as_str() ?? "").trim()) {
+                    return true
+                }
+            } else if tv.is_array() {
+                let n = tv.len()
+                for i in 0..n {
+                    if tv.at_view(i) is .Some(elem) {
+                        if is_qa_schema_type((elem.as_str() ?? "").trim()) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        if v.get_view("@graph") is .Some(graph) {
+            if graph.is_array() {
+                let n = graph.len()
+                for i in 0..n {
+                    if graph.at_view(i) is .Some(node) {
+                        if node_has_qa_schema(node) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+    if v.is_array() {
+        let n = v.len()
+        for i in 0..n {
+            if v.at_view(i) is .Some(elem) {
+                if node_has_qa_schema(elem) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
 priv fn has_faq_or_howto_schema(json_ld_blocks: Vec<str>) -> bool {
     for block in json_ld_blocks {
-        if block.contains("\"FAQPage\"")
-            || block.contains("\"HowTo\"")
-            || block.contains("\"QAPage\"")
-        {
-            return true
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(block)
+        if parsed is .Some(val) {
+            if node_has_qa_schema(val) {
+                return true
+            }
         }
     }
     false

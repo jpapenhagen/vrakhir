@@ -224,3 +224,34 @@ test "check_llms_txt validates absolute URLs in markdown links" {
     let rel_checks = check_llms_txt(rel_llms)
     assert find_aeo_check(rel_checks, "aeo-llms-links") is .Some(c) && c.severity == "warning" && c.detail.contains("/docs/api")
 }
+
+test "aeo-schema-qa parses JSON-LD @type instead of raw substring matching" {
+    let false_pos_html = """
+<html lang="en">
+<head>
+  <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"Article","description":"This article explains \"FAQPage\" markup."}
+  </script>
+  <script type="application/ld+json">{broken "FAQPage"</script>
+</head>
+<body><h1>Guide</h1><p>Body.</p></body>
+</html>
+"""
+    let doc1 = parse_document(false_pos_html, "https://example.com/guide")
+    let checks1 = run_page_aeo_checks(doc1)
+    assert find_aeo_check(checks1, "aeo-schema-qa") is .Some(c) && c.severity == "warning"
+
+    let graph_html = """
+<html lang="en">
+<head>
+  <script type="application/ld+json">
+    {"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Demo"},{"@type":"QAPage","mainEntity":{}}]}
+  </script>
+</head>
+<body><h1>QA</h1><p>Body.</p></body>
+</html>
+"""
+    let doc2 = parse_document(graph_html, "https://example.com/qa")
+    let checks2 = run_page_aeo_checks(doc2)
+    assert find_aeo_check(checks2, "aeo-schema-qa") is .Some(c) && c.severity == "good"
+}
