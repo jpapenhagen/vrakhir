@@ -1,45 +1,547 @@
 namespace vrakhir
 
-priv fn is_question_heading(text: str) -> bool {
-    let trimmed = text.trim()
-    if trimmed.is_empty() {
+priv fn aeo_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        b + 32
+    } else {
+        b
+    }
+}
+
+priv fn aeo_starts_with_ascii_ci(b: [u8], start: u64, end: u64, pat: [u8]) -> bool {
+    let plen = pat.len()
+    if end - start < plen {
         return false
     }
-    if trimmed.ends_with("?") || trimmed.starts_with("¿") {
+    for i in 0..plen {
+        let c = b[start + i]
+        let lc = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if lc != pat[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_question_heading(text: str) -> bool {
+    let b: [u8] = text
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && is_ascii_space(b[start]) {
+        start += 1
+    }
+    let end = n
+    while end > start && is_ascii_space(b[end - 1]) {
+        end -= 1
+    }
+    if start >= end {
+        return false
+    }
+    if b[end - 1] == 63 {
         return true
     }
-    let low = to_ascii_lower(trimmed)
-    low.starts_with("how ")
-        || low.starts_with("what ")
-        || low.starts_with("why ")
-        || low.starts_with("when ")
-        || low.starts_with("where ")
-        || low.starts_with("who ")
-        || low.starts_with("which ")
-        || low.starts_with("can ")
-        || low.starts_with("does ")
-        || low.starts_with("do ")
-        || low.starts_with("is ")
-        || low.starts_with("are ")
-        || low.starts_with("should ")
-        || low.starts_with("como ")
-        || low.starts_with("cómo ")
-        || low.starts_with("que ")
-        || low.starts_with("qué ")
-        || low.starts_with("por que ")
-        || low.starts_with("por qué ")
-        || low.starts_with("cuando ")
-        || low.starts_with("cuándo ")
-        || low.starts_with("donde ")
-        || low.starts_with("dónde ")
-        || low.starts_with("cual ")
-        || low.starts_with("cuál ")
-        || low.starts_with("cuanto ")
-        || low.starts_with("cuánto ")
+    if end - start >= 2 && b[start] == 194 && b[start + 1] == 191 {
+        return true
+    }
+    let c0 = aeo_ascii_lower_byte(b[start])
+    if c0 == 104 {
+        // 'h'
+        aeo_starts_with_ascii_ci(b, start, end, "how ")
+    } else if c0 == 119 {
+        // 'w'
+        aeo_starts_with_ascii_ci(b, start, end, "what ")
+            || aeo_starts_with_ascii_ci(b, start, end, "why ")
+            || aeo_starts_with_ascii_ci(b, start, end, "when ")
+            || aeo_starts_with_ascii_ci(b, start, end, "where ")
+            || aeo_starts_with_ascii_ci(b, start, end, "who ")
+            || aeo_starts_with_ascii_ci(b, start, end, "which ")
+    } else if c0 == 99 {
+        // 'c'
+        aeo_starts_with_ascii_ci(b, start, end, "can ")
+            || aeo_starts_with_ascii_ci(b, start, end, "como ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cómo ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cuando ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cuándo ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cual ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cuál ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cuanto ")
+            || aeo_starts_with_ascii_ci(b, start, end, "cuánto ")
+    } else if c0 == 100 {
+        // 'd'
+        aeo_starts_with_ascii_ci(b, start, end, "does ")
+            || aeo_starts_with_ascii_ci(b, start, end, "do ")
+            || aeo_starts_with_ascii_ci(b, start, end, "donde ")
+            || aeo_starts_with_ascii_ci(b, start, end, "dónde ")
+    } else if c0 == 105 {
+        // 'i'
+        aeo_starts_with_ascii_ci(b, start, end, "is ")
+    } else if c0 == 97 {
+        // 'a'
+        aeo_starts_with_ascii_ci(b, start, end, "are ")
+    } else if c0 == 115 {
+        // 's'
+        aeo_starts_with_ascii_ci(b, start, end, "should ")
+    } else if c0 == 113 {
+        // 'q'
+        aeo_starts_with_ascii_ci(b, start, end, "que ")
+            || aeo_starts_with_ascii_ci(b, start, end, "qué ")
+    } else if c0 == 112 {
+        // 'p'
+        aeo_starts_with_ascii_ci(b, start, end, "por que ")
+            || aeo_starts_with_ascii_ci(b, start, end, "por qué ")
+    } else {
+        false
+    }
+}
+
+priv fn is_concise_paragraph(text: str) -> bool {
+    let b: [u8] = text
+    let n = b.len()
+    if n < 29 {
+        return false
+    }
+    let count: u64 = 0
+    let in_word = false
+    for i in 0..n {
+        let c = b[i]
+        if c > 32 {
+            if !in_word {
+                count += 1
+                if count > 80 {
+                    return false
+                }
+                in_word = true
+            }
+        } else if c == 32 || (c >= 9 && c <= 13 && c != 11) {
+            in_word = false
+        } else if !in_word {
+            count += 1
+            if count > 80 {
+                return false
+            }
+            in_word = true
+        }
+    }
+    count >= 15
 }
 
 priv fn is_qa_schema_type(t: str) -> bool {
     t == "FAQPage" || t == "HowTo" || t == "QAPage"
+}
+
+priv fn is_qa_schema_type_bytes(b: [u8], start: u64, end: u64) -> bool {
+    let s = start
+    while s < end && is_ascii_space(b[s]) {
+        s += 1
+    }
+    let e = end
+    while e > s && is_ascii_space(b[e - 1]) {
+        e -= 1
+    }
+    let len = e - s
+    if len == 7 {
+        // "FAQPage"
+        b[s] == 70 && b[s + 1] == 65 && b[s + 2] == 81 && b[s + 3] == 80 && b[s + 4] == 97 && b[s + 5] == 103 && b[s + 6] == 101
+    } else if len == 5 {
+        // "HowTo"
+        b[s] == 72 && b[s + 1] == 111 && b[s + 2] == 119 && b[s + 3] == 84 && b[s + 4] == 111
+    } else if len == 6 {
+        // "QAPage"
+        b[s] == 81 && b[s + 1] == 65 && b[s + 2] == 80 && b[s + 3] == 97 && b[s + 4] == 103 && b[s + 5] == 101
+    } else {
+        false
+    }
+}
+
+priv fn json_skip_ws(b: [u8], mut pos: u64) {
+    let n = b.len()
+    while pos < n {
+        let c = b[pos]
+        if c == 32 || c == 10 || c == 13 || c == 9 {
+            pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+// Scans a JSON string starting at opening '"'. Returns false if malformed.
+// Sets s_start..s_end to the raw interior slice, has_escape if any '\' was seen,
+// and saw_u_esc if any '\u' escape was seen.
+priv fn json_scan_string(
+    b: [u8],
+    mut pos: u64,
+    mut s_start: u64,
+    mut s_end: u64,
+    mut has_escape: bool,
+    mut saw_u_esc: bool,
+) -> bool {
+    let n = b.len()
+    if pos >= n || b[pos] != 34 {
+        return false
+    }
+    pos += 1
+    s_start = pos
+    has_escape = false
+    while pos < n {
+        let c = b[pos]
+        if c > 34 && c != 92 {
+            pos += 1
+            continue
+        }
+        if c == 34 {
+            s_end = pos
+            pos += 1
+            return true
+        }
+        if c == 92 {
+            has_escape = true
+            pos += 1
+            if pos >= n {
+                return false
+            }
+            let esc = b[pos]
+            if esc == 34 || esc == 92 || esc == 47 || esc == 98 || esc == 102 || esc == 110 || esc == 114 || esc == 116 {
+                pos += 1
+            } else if esc == 117 {
+                saw_u_esc = true
+                if pos + 4 >= n {
+                    return false
+                }
+                pos += 5
+            } else {
+                return false
+            }
+        } else if c < 32 {
+            return false
+        } else {
+            pos += 1
+        }
+    }
+    false
+}
+
+priv fn json_skip_number(b: [u8], mut pos: u64) -> bool {
+    let n = b.len()
+    if pos < n && b[pos] == 45 {
+        pos += 1
+    }
+    if pos >= n {
+        return false
+    }
+    if b[pos] == 48 {
+        pos += 1
+    } else if b[pos] >= 49 && b[pos] <= 57 {
+        pos += 1
+        while pos < n && b[pos] >= 48 && b[pos] <= 57 {
+            pos += 1
+        }
+    } else {
+        return false
+    }
+    if pos < n && b[pos] == 46 {
+        pos += 1
+        if pos >= n || b[pos] < 48 || b[pos] > 57 {
+            return false
+        }
+        while pos < n && b[pos] >= 48 && b[pos] <= 57 {
+            pos += 1
+        }
+    }
+    if pos < n && (b[pos] == 101 || b[pos] == 69) {
+        pos += 1
+        if pos < n && (b[pos] == 43 || b[pos] == 45) {
+            pos += 1
+        }
+        if pos >= n || b[pos] < 48 || b[pos] > 57 {
+            return false
+        }
+        while pos < n && b[pos] >= 48 && b[pos] <= 57 {
+            pos += 1
+        }
+    }
+    true
+}
+
+priv fn json_skip_value(b: [u8], mut pos: u64, depth: u64, mut saw_u_esc: bool) -> bool {
+    if depth > 64 {
+        return false
+    }
+    json_skip_ws(b, mut pos)
+    let n = b.len()
+    if pos >= n {
+        return false
+    }
+    let c = b[pos]
+    if c == 34 {
+        let ss: u64 = 0
+        let se: u64 = 0
+        let he = false
+        return json_scan_string(b, mut pos, mut ss, mut se, mut he, mut saw_u_esc)
+    } else if c == 123 {
+        // '{'
+        pos += 1
+        json_skip_ws(b, mut pos)
+        if pos < n && b[pos] == 125 {
+            pos += 1
+            return true
+        }
+        while true {
+            json_skip_ws(b, mut pos)
+            let ks: u64 = 0
+            let ke: u64 = 0
+            let khe = false
+            if !json_scan_string(b, mut pos, mut ks, mut ke, mut khe, mut saw_u_esc) {
+                return false
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n || b[pos] != 58 {
+                return false
+            }
+            pos += 1
+            if !json_skip_value(b, mut pos, depth + 1, mut saw_u_esc) {
+                return false
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n {
+                return false
+            }
+            if b[pos] == 44 {
+                pos += 1
+            } else if b[pos] == 125 {
+                pos += 1
+                return true
+            } else {
+                return false
+            }
+        }
+        false
+    } else if c == 91 {
+        // '['
+        pos += 1
+        json_skip_ws(b, mut pos)
+        if pos < n && b[pos] == 93 {
+            pos += 1
+            return true
+        }
+        while true {
+            if !json_skip_value(b, mut pos, depth + 1, mut saw_u_esc) {
+                return false
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n {
+                return false
+            }
+            if b[pos] == 44 {
+                pos += 1
+            } else if b[pos] == 93 {
+                pos += 1
+                return true
+            } else {
+                return false
+            }
+        }
+        false
+    } else if c == 116 {
+        // "true"
+        if pos + 4 <= n && b[pos + 1] == 114 && b[pos + 2] == 117 && b[pos + 3] == 101 {
+            pos += 4
+            return true
+        }
+        false
+    } else if c == 102 {
+        // "false"
+        if pos + 5 <= n && b[pos + 1] == 97 && b[pos + 2] == 108 && b[pos + 3] == 115 && b[pos + 4] == 101 {
+            pos += 5
+            return true
+        }
+        false
+    } else if c == 110 {
+        // "null"
+        if pos + 4 <= n && b[pos + 1] == 117 && b[pos + 2] == 108 && b[pos + 3] == 108 {
+            pos += 4
+            return true
+        }
+        false
+    } else {
+        json_skip_number(b, mut pos)
+    }
+}
+
+priv fn json_scan_type_value(b: [u8], mut pos: u64, depth: u64, mut matched: bool, mut saw_u_esc: bool) -> bool {
+    matched = false
+    json_skip_ws(b, mut pos)
+    let n = b.len()
+    if pos >= n {
+        return false
+    }
+    let c = b[pos]
+    if c == 34 {
+        let ss: u64 = 0
+        let se: u64 = 0
+        let he = false
+        if !json_scan_string(b, mut pos, mut ss, mut se, mut he, mut saw_u_esc) {
+            return false
+        }
+        if !he && is_qa_schema_type_bytes(b, ss, se) {
+            matched = true
+        }
+        true
+    } else if c == 91 {
+        pos += 1
+        json_skip_ws(b, mut pos)
+        if pos < n && b[pos] == 93 {
+            pos += 1
+            return true
+        }
+        while true {
+            json_skip_ws(b, mut pos)
+            if pos >= n {
+                return false
+            }
+            if b[pos] == 34 {
+                let ss: u64 = 0
+                let se: u64 = 0
+                let he = false
+                if !json_scan_string(b, mut pos, mut ss, mut se, mut he, mut saw_u_esc) {
+                    return false
+                }
+                if !he && is_qa_schema_type_bytes(b, ss, se) {
+                    matched = true
+                }
+            } else if !json_skip_value(b, mut pos, depth + 1, mut saw_u_esc) {
+                return false
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n {
+                return false
+            }
+            if b[pos] == 44 {
+                pos += 1
+            } else if b[pos] == 93 {
+                pos += 1
+                return true
+            } else {
+                return false
+            }
+        }
+        false
+    } else {
+        json_skip_value(b, mut pos, depth + 1, mut saw_u_esc)
+    }
+}
+
+// Scans a JSON-LD node (object or array) validating syntax and setting `found` if it matches QA schema.
+priv fn json_scan_qa_node(b: [u8], mut pos: u64, depth: u64, mut found: bool, mut saw_u_esc: bool) -> bool {
+    found = false
+    if depth > 64 {
+        return false
+    }
+    json_skip_ws(b, mut pos)
+    let n = b.len()
+    if pos >= n {
+        return false
+    }
+    let c = b[pos]
+    if c == 123 {
+        // Object
+        pos += 1
+        json_skip_ws(b, mut pos)
+        if pos < n && b[pos] == 125 {
+            pos += 1
+            return true
+        }
+        let type_match = false
+        let graph_match = false
+        while true {
+            json_skip_ws(b, mut pos)
+            let ks: u64 = 0
+            let ke: u64 = 0
+            let khe = false
+            if !json_scan_string(b, mut pos, mut ks, mut ke, mut khe, mut saw_u_esc) {
+                return false
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n || b[pos] != 58 {
+                return false
+            }
+            pos += 1
+            let klen = ke - ks
+            if !khe && klen == 5 && b[ks] == 64 && b[ks + 1] == 116 && b[ks + 2] == 121 && b[ks + 3] == 112 && b[ks + 4] == 101 {
+                // "@type"
+                let m = false
+                if !json_scan_type_value(b, mut pos, depth + 1, mut m, mut saw_u_esc) {
+                    return false
+                }
+                type_match = m
+            } else if !khe && klen == 6 && b[ks] == 64 && b[ks + 1] == 103 && b[ks + 2] == 114 && b[ks + 3] == 97 && b[ks + 4] == 112 && b[ks + 5] == 104 {
+                // "@graph"
+                json_skip_ws(b, mut pos)
+                if pos < n && b[pos] == 91 {
+                    let gm = false
+                    if !json_scan_qa_node(b, mut pos, depth + 1, mut gm, mut saw_u_esc) {
+                        return false
+                    }
+                    graph_match = gm
+                } else {
+                    if !json_skip_value(b, mut pos, depth + 1, mut saw_u_esc) {
+                        return false
+                    }
+                    graph_match = false
+                }
+            } else if !json_skip_value(b, mut pos, depth + 1, mut saw_u_esc) {
+                return false
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n {
+                return false
+            }
+            if b[pos] == 44 {
+                pos += 1
+            } else if b[pos] == 125 {
+                pos += 1
+                found = type_match || graph_match
+                return true
+            } else {
+                return false
+            }
+        }
+        false
+    } else if c == 91 {
+        // Array
+        pos += 1
+        json_skip_ws(b, mut pos)
+        if pos < n && b[pos] == 93 {
+            pos += 1
+            return true
+        }
+        let any_match = false
+        while true {
+            let elem_match = false
+            if !json_scan_qa_node(b, mut pos, depth + 1, mut elem_match, mut saw_u_esc) {
+                return false
+            }
+            if elem_match {
+                any_match = true
+            }
+            json_skip_ws(b, mut pos)
+            if pos >= n {
+                return false
+            }
+            if b[pos] == 44 {
+                pos += 1
+            } else if b[pos] == 93 {
+                pos += 1
+                found = any_match
+                return true
+            } else {
+                return false
+            }
+        }
+        false
+    } else {
+        json_skip_value(b, mut pos, depth + 1, mut saw_u_esc)
+    }
 }
 
 priv fn node_has_qa_schema(v: std.json.Value) -> bool {
@@ -89,17 +591,24 @@ priv fn node_has_qa_schema(v: std.json.Value) -> bool {
 
 priv fn has_faq_or_howto_schema(json_ld_blocks: Vec<str>) -> bool {
     for block in json_ld_blocks {
-        if !block.contains("FAQPage")
-            && !block.contains("HowTo")
-            && !block.contains("QAPage")
-            && !block.contains("\\u")
-        {
-            continue
-        }
-        let parsed: Option<std.json.Value> = try std.json.Value.parse(block)
-        if parsed is .Some(val) {
-            if node_has_qa_schema(val) {
-                return true
+        let bb: [u8] = block
+        let pos: u64 = 0
+        let found = false
+        let saw_u_esc = false
+        if json_scan_qa_node(bb, mut pos, 0, mut found, mut saw_u_esc) {
+            json_skip_ws(bb, mut pos)
+            if pos == bb.len() {
+                if found {
+                    return true
+                }
+                if saw_u_esc {
+                    let parsed: Option<std.json.Value> = try std.json.Value.parse(block)
+                    if parsed is .Some(val) {
+                        if node_has_qa_schema(val) {
+                            return true
+                        }
+                    }
+                }
             }
         }
     }
@@ -107,19 +616,33 @@ priv fn has_faq_or_howto_schema(json_ld_blocks: Vec<str>) -> bool {
 }
 
 pub fn run_page_aeo_checks(doc: HtmlDocument) -> Vec<CheckResult> {
-    let results: Vec<CheckResult> = []
+    let results: Vec<CheckResult> = Vec.with_capacity(6)
 
-    // 1. Direct-answer & question-heading readiness
+    // Single pass over headings for both direct-answer questions and semantic outline
     let question_headings: u64 = 0
+    let h1_count: u64 = 0
+    let sub_count: u64 = 0
+    let skipped = false
+    let prev_level: u8 = 0
     for h in doc.headings {
         if is_question_heading(h.text) {
             question_headings += 1
         }
+        if h.level == 1 {
+            h1_count += 1
+        } else {
+            sub_count += 1
+        }
+        if prev_level > 0 && h.level > prev_level + 1 {
+            skipped = true
+        }
+        prev_level = h.level
     }
+
+    // 1. Direct-answer & question-heading readiness
     let concise_answers: u64 = 0
     for p in doc.paragraphs {
-        let wc = count_words(p)
-        if wc >= 15 && wc <= 80 {
+        if is_concise_paragraph(p) {
             concise_answers += 1
         }
     }
@@ -226,21 +749,6 @@ pub fn run_page_aeo_checks(doc: HtmlDocument) -> Vec<CheckResult> {
     }
 
     // 5. Clean semantic heading outline
-    let h1_count: u64 = 0
-    let sub_count: u64 = 0
-    let skipped = false
-    let prev_level: u8 = 0
-    for h in doc.headings {
-        if h.level == 1 {
-            h1_count += 1
-        } else {
-            sub_count += 1
-        }
-        if prev_level > 0 && h.level > prev_level + 1 {
-            skipped = true
-        }
-        prev_level = h.level
-    }
     if doc.headings.is_empty() {
         results.push(make_check(
             "aeo-semantic-headings",

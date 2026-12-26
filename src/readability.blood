@@ -1,5 +1,56 @@
 namespace vrakhir
 
+@derive(Copy)
+priv struct RdWordSpan {
+    start: u64,
+    len: u64,
+}
+
+priv fn rd_bytes_eq(a: [u8], b: [u8]) -> bool {
+    let n = a.len()
+    if n != b.len() {
+        return false
+    }
+    for i in 0..n {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rd_bytes_ends_with(a: [u8], suf: [u8]) -> bool {
+    let n = a.len()
+    let m = suf.len()
+    if n < m {
+        return false
+    }
+    let off = n - m
+    for i in 0..m {
+        if a[off + i] != suf[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rd_starts_with_lang_tag(s: str, c0: u8, c1: u8) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && is_ascii_space(b[start]) {
+        start += 1
+    }
+    if n - start < 2 {
+        return false
+    }
+    let b0 = b[start]
+    let b1 = b[start + 1]
+    let l0 = if b0 >= 65 && b0 <= 90 { b0 + 32 } else { b0 }
+    let l1 = if b1 >= 65 && b1 <= 90 { b1 + 32 } else { b1 }
+    l0 == c0 && l1 == c1
+}
+
 priv fn push_utf8_cp(mut out: std.bytes.Bytes, cp: u32) {
     let v = cp.to_u64()
     if v < 128 {
@@ -41,53 +92,213 @@ priv fn is_digit_cp(c: u32) -> bool {
     c >= 48 && c <= 57
 }
 
-priv fn flush_word_scratch(buf: std.bytes.Bytes, has_letter: bool, mut words: Vec<str>) {
-    if !has_letter || buf.is_empty() {
+priv fn rd_flush_span(arena: std.bytes.Bytes, wstart: u64, has_letter: bool, mut spans: Vec<RdWordSpan>) {
+    if !has_letter {
         return
     }
-    let wb = buf.view_of()
-    let wn = wb.len()
-    let ws: u64 = 0
-    while ws < wn && (wb[ws] == 39 || wb[ws] == 45) {
-        ws += 1
+    let ab = arena.view_of()
+    let wend = ab.len()
+    while wend > wstart && (ab[wend - 1] == 39 || ab[wend - 1] == 45) {
+        wend -= 1
     }
-    let we = wn
-    while we > ws && (wb[we - 1] == 39 || wb[we - 1] == 45) {
-        we -= 1
-    }
-    if we > ws {
-        words.push(std.text.from_utf8_lossy(wb[ws..we]))
+    if wend > wstart {
+        spans.push(RdWordSpan { start: wstart, len: wend - wstart })
     }
 }
 
-priv fn extract_words_range_into(
+priv fn rd_finish_en_syllables(
+    letter_count: u64,
+    mut count: u64,
+    last1: u8,
+    last2: u8,
+    last3: u8,
+) -> u64 {
+    if letter_count == 0 {
+        return 0
+    }
+    if letter_count <= 3 {
+        return 1
+    }
+    if last1 == 101 && last2 != 101 && last2 != 121 {
+        let keep_le = last2 == 108 && letter_count >= 3 && !is_en_vowel(last3)
+        if !keep_le && count > 1 {
+            count -= 1
+        }
+    }
+    if last1 == 100 && last2 == 101 && letter_count >= 4 {
+        if last3 != 116 && last3 != 100 && !is_en_vowel(last3) && count > 1 {
+            count -= 1
+        }
+    }
+    if count == 0 {
+        1
+    } else {
+        count
+    }
+}
+
+priv fn rd_extract_words_en_arena(
     text: str,
     from: u64,
     to: u64,
-    mut words: Vec<str>,
-    mut buf: std.bytes.Bytes,
-) {
-    words.clear()
-    buf.clear()
+    mut arena: std.bytes.Bytes,
+    mut spans: Vec<RdWordSpan>,
+) -> u64 {
+    arena.clear()
+    spans.clear()
     let tb: [u8] = text
+    let wstart: u64 = 0
+    let in_tok = false
+    let has_letter = false
+    let letter_count: u64 = 0
+    let syl_count: u64 = 0
+    let prev_vowel = false
+    let last3: u8 = 0
+    let last2: u8 = 0
+    let last1: u8 = 0
+    let total_syl: u64 = 0
+    let i = from
+    while i < to {
+        let b = tb[i]
+        if b < 128 {
+            if b >= 97 && b <= 122 {
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                arena.push_byte(b)
+                has_letter = true
+                letter_count += 1
+                last3 = last2
+                last2 = last1
+                last1 = b
+                let v = ((17842449 >> (b - 97).to_u64()) & 1) != 0
+                if v && !prev_vowel {
+                    syl_count += 1
+                }
+                prev_vowel = v
+            } else if b >= 65 && b <= 90 {
+                let lb = b + 32
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                arena.push_byte(lb)
+                has_letter = true
+                letter_count += 1
+                last3 = last2
+                last2 = last1
+                last1 = lb
+                let v = ((17842449 >> (lb - 97).to_u64()) & 1) != 0
+                if v && !prev_vowel {
+                    syl_count += 1
+                }
+                prev_vowel = v
+            } else if b >= 48 && b <= 57 {
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                arena.push_byte(b)
+            } else if (b == 39 || b == 45) && in_tok {
+                arena.push_byte(b)
+            } else if in_tok {
+                if has_letter {
+                    rd_flush_span(arena, wstart, true, mut spans)
+                    total_syl += rd_finish_en_syllables(letter_count, mut syl_count, last1, last2, last3)
+                }
+                in_tok = false
+                has_letter = false
+                letter_count = 0
+                syl_count = 0
+                prev_vowel = false
+                last3 = 0
+                last2 = 0
+                last1 = 0
+            }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(text, i)
+            let lc = lower_codepoint(dec.c)
+            if is_letter_cp(lc) {
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                push_utf8_cp(mut arena, lc)
+                has_letter = true
+            } else if is_digit_cp(lc) {
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                push_utf8_cp(mut arena, lc)
+            } else if in_tok {
+                if has_letter {
+                    rd_flush_span(arena, wstart, true, mut spans)
+                    total_syl += rd_finish_en_syllables(letter_count, mut syl_count, last1, last2, last3)
+                }
+                in_tok = false
+                has_letter = false
+                letter_count = 0
+                syl_count = 0
+                prev_vowel = false
+                last3 = 0
+                last2 = 0
+                last1 = 0
+            }
+            i += if dec.len > 0 { dec.len } else { 1 }
+        }
+    }
+    if in_tok && has_letter {
+        rd_flush_span(arena, wstart, true, mut spans)
+        total_syl += rd_finish_en_syllables(letter_count, mut syl_count, last1, last2, last3)
+    }
+    total_syl
+}
+
+priv fn rd_extract_words_range_arena(
+    text: str,
+    from: u64,
+    to: u64,
+    mut arena: std.bytes.Bytes,
+    mut spans: Vec<RdWordSpan>,
+) {
+    arena.clear()
+    spans.clear()
+    let tb: [u8] = text
+    let wstart: u64 = 0
+    let in_tok = false
     let has_letter = false
     let i = from
     while i < to {
         let b = tb[i]
         if b < 128 {
             if b >= 97 && b <= 122 {
-                buf.push_byte(b)
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                arena.push_byte(b)
                 has_letter = true
             } else if b >= 65 && b <= 90 {
-                buf.push_byte(b + 32)
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                arena.push_byte(b + 32)
                 has_letter = true
             } else if b >= 48 && b <= 57 {
-                buf.push_byte(b)
-            } else if (b == 39 || b == 45) && !buf.is_empty() {
-                buf.push_byte(b)
-            } else if !buf.is_empty() {
-                flush_word_scratch(buf, has_letter, mut words)
-                buf.clear()
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                arena.push_byte(b)
+            } else if (b == 39 || b == 45) && in_tok {
+                arena.push_byte(b)
+            } else if in_tok {
+                rd_flush_span(arena, wstart, has_letter, mut spans)
+                in_tok = false
                 has_letter = false
             }
             i += 1
@@ -95,21 +306,28 @@ priv fn extract_words_range_into(
             let dec = std.text.decode_char(text, i)
             let lc = lower_codepoint(dec.c)
             if is_letter_cp(lc) {
-                push_utf8_cp(mut buf, lc)
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                push_utf8_cp(mut arena, lc)
                 has_letter = true
             } else if is_digit_cp(lc) {
-                push_utf8_cp(mut buf, lc)
-            } else if !buf.is_empty() {
-                flush_word_scratch(buf, has_letter, mut words)
-                buf.clear()
+                if !in_tok {
+                    wstart = arena.len()
+                    in_tok = true
+                }
+                push_utf8_cp(mut arena, lc)
+            } else if in_tok {
+                rd_flush_span(arena, wstart, has_letter, mut spans)
+                in_tok = false
                 has_letter = false
             }
             i += if dec.len > 0 { dec.len } else { 1 }
         }
     }
-    if !buf.is_empty() && has_letter {
-        flush_word_scratch(buf, has_letter, mut words)
-        buf.clear()
+    if in_tok && has_letter {
+        rd_flush_span(arena, wstart, has_letter, mut spans)
     }
 }
 
@@ -157,6 +375,19 @@ priv fn is_common_abbrev_range(text: str, from: u64, to: u64, mut scratch: std.b
     if start >= to {
         return false
     }
+    // Fast reject: words > 5 bytes without any '.' cannot be dotted initials or 2..=5 byte abbreviations
+    if to - start > 5 {
+        let has_dot = false
+        for j in start..to {
+            if tb[j] == 46 {
+                has_dot = true
+                break
+            }
+        }
+        if !has_dot {
+            return false
+        }
+    }
     scratch.clear()
     let i = start
     while i < to {
@@ -182,43 +413,40 @@ priv fn is_common_abbrev_range(text: str, from: u64, to: u64, mut scratch: std.b
     if n < 2 || n > 5 {
         return false
     }
-    let low = std.text.from_utf8_lossy(lb)
-    low == "mr"
-        || low == "mrs"
-        || low == "ms"
-        || low == "dr"
-        || low == "prof"
-        || low == "sr"
-        || low == "sra"
-        || low == "srta"
-        || low == "vs"
-        || low == "etc"
-        || low == "eg"
-        || low == "ie"
-        || low == "st"
-        || low == "no"
-        || low == "inc"
-        || low == "ltd"
-        || low == "av"
-        || low == "km"
-        || low == "bs"
-        || low == "art"
-        || low == "cap"
-        || low == "lic"
-        || low == "ing"
-        || low == "arq"
-        || low == "nro"
-        || low == "depto"
-        || low == "dorm"
-        || low == "tel"
-        || low == "pág"
-        || low == "pag"
-        || low == "ej"
-        || low == "aprox"
-        || low == "fig"
-        || low == "vol"
-        || low == "num"
-        || low == "núm"
+    let c0 = lb[0]
+    if c0 == 97 {
+        rd_bytes_eq(lb, "av") || rd_bytes_eq(lb, "art") || rd_bytes_eq(lb, "arq") || rd_bytes_eq(lb, "aprox")
+    } else if c0 == 98 {
+        rd_bytes_eq(lb, "bs")
+    } else if c0 == 99 {
+        rd_bytes_eq(lb, "cap")
+    } else if c0 == 100 {
+        rd_bytes_eq(lb, "dr") || rd_bytes_eq(lb, "depto") || rd_bytes_eq(lb, "dorm")
+    } else if c0 == 101 {
+        rd_bytes_eq(lb, "etc") || rd_bytes_eq(lb, "eg") || rd_bytes_eq(lb, "ej")
+    } else if c0 == 102 {
+        rd_bytes_eq(lb, "fig")
+    } else if c0 == 105 {
+        rd_bytes_eq(lb, "ie") || rd_bytes_eq(lb, "inc") || rd_bytes_eq(lb, "ing")
+    } else if c0 == 107 {
+        rd_bytes_eq(lb, "km")
+    } else if c0 == 108 {
+        rd_bytes_eq(lb, "ltd") || rd_bytes_eq(lb, "lic")
+    } else if c0 == 109 {
+        rd_bytes_eq(lb, "mr") || rd_bytes_eq(lb, "mrs") || rd_bytes_eq(lb, "ms")
+    } else if c0 == 110 {
+        rd_bytes_eq(lb, "no") || rd_bytes_eq(lb, "nro") || rd_bytes_eq(lb, "num") || rd_bytes_eq(lb, "núm")
+    } else if c0 == 112 {
+        rd_bytes_eq(lb, "prof") || rd_bytes_eq(lb, "pág") || rd_bytes_eq(lb, "pag")
+    } else if c0 == 115 {
+        rd_bytes_eq(lb, "sr") || rd_bytes_eq(lb, "sra") || rd_bytes_eq(lb, "srta") || rd_bytes_eq(lb, "st")
+    } else if c0 == 116 {
+        rd_bytes_eq(lb, "tel")
+    } else if c0 == 118 {
+        rd_bytes_eq(lb, "vs") || rd_bytes_eq(lb, "vol")
+    } else {
+        false
+    }
 }
 
 priv fn is_lowercase_start_bytes(tb: [u8], pos: u64) -> bool {
@@ -256,28 +484,97 @@ priv fn detect_lang_word_score(buf: std.bytes.Bytes, has_letter: bool, mut es_sc
     if wlen < 2 || wlen > 8 {
         return
     }
-    let w = std.text.from_utf8_lossy(wb[ws..we])
-    if w == "el" || w == "la" || w == "los" || w == "las" || w == "de" || w == "del" || w == "que" || w == "por" || w == "para" || w == "con" || w == "una" || w == "como" || w == "pero" || w == "más" || w == "también" || w == "sobre" || w == "entre" || w == "está" || w == "son" {
-        es_score += 1
-    } else if w == "the" || w == "and" || w == "of" || w == "to" || w == "in" || w == "is" || w == "that" || w == "for" || w == "with" || w == "are" || w == "this" || w == "from" || w == "your" || w == "which" || w == "have" || w == "not" {
-        en_score += 1
+    let w = wb[ws..we]
+    let c0 = w[0]
+    if c0 == 101 {
+        if rd_bytes_eq(w, "el") || rd_bytes_eq(w, "entre") || rd_bytes_eq(w, "está") {
+            es_score += 1
+        }
+    } else if c0 == 108 {
+        if rd_bytes_eq(w, "la") || rd_bytes_eq(w, "los") || rd_bytes_eq(w, "las") {
+            es_score += 1
+        }
+    } else if c0 == 100 {
+        if rd_bytes_eq(w, "de") || rd_bytes_eq(w, "del") {
+            es_score += 1
+        }
+    } else if c0 == 113 {
+        if rd_bytes_eq(w, "que") {
+            es_score += 1
+        }
+    } else if c0 == 112 {
+        if rd_bytes_eq(w, "por") || rd_bytes_eq(w, "para") || rd_bytes_eq(w, "pero") {
+            es_score += 1
+        }
+    } else if c0 == 99 {
+        if rd_bytes_eq(w, "con") || rd_bytes_eq(w, "como") {
+            es_score += 1
+        }
+    } else if c0 == 117 {
+        if rd_bytes_eq(w, "una") {
+            es_score += 1
+        }
+    } else if c0 == 109 {
+        if rd_bytes_eq(w, "más") {
+            es_score += 1
+        }
+    } else if c0 == 116 {
+        if rd_bytes_eq(w, "también") {
+            es_score += 1
+        } else if rd_bytes_eq(w, "the") || rd_bytes_eq(w, "to") || rd_bytes_eq(w, "that") || rd_bytes_eq(w, "this") {
+            en_score += 1
+        }
+    } else if c0 == 115 {
+        if rd_bytes_eq(w, "sobre") || rd_bytes_eq(w, "son") {
+            es_score += 1
+        }
+    } else if c0 == 97 {
+        if rd_bytes_eq(w, "and") || rd_bytes_eq(w, "are") {
+            en_score += 1
+        }
+    } else if c0 == 111 {
+        if rd_bytes_eq(w, "of") {
+            en_score += 1
+        }
+    } else if c0 == 105 {
+        if rd_bytes_eq(w, "in") || rd_bytes_eq(w, "is") {
+            en_score += 1
+        }
+    } else if c0 == 102 {
+        if rd_bytes_eq(w, "for") || rd_bytes_eq(w, "from") {
+            en_score += 1
+        }
+    } else if c0 == 119 {
+        if rd_bytes_eq(w, "with") || rd_bytes_eq(w, "which") {
+            en_score += 1
+        }
+    } else if c0 == 121 {
+        if rd_bytes_eq(w, "your") {
+            en_score += 1
+        }
+    } else if c0 == 104 {
+        if rd_bytes_eq(w, "have") {
+            en_score += 1
+        }
+    } else if c0 == 110 {
+        if rd_bytes_eq(w, "not") {
+            en_score += 1
+        }
     }
 }
 
 pub fn detect_language(doc: HtmlDocument, opts: AuditOptions) -> str {
-    let opt_lang = to_ascii_lower(opts.lang.trim())
-    if opt_lang.starts_with("es") {
+    if rd_starts_with_lang_tag(opts.lang, 101, 115) {
         return "es"
     }
-    if opt_lang.starts_with("en") {
+    if rd_starts_with_lang_tag(opts.lang, 101, 110) {
         return "en"
     }
 
-    let doc_lang = to_ascii_lower(doc.lang.trim())
-    if doc_lang.starts_with("es") {
+    if rd_starts_with_lang_tag(doc.lang, 101, 115) {
         return "es"
     }
-    if doc_lang.starts_with("en") {
+    if rd_starts_with_lang_tag(doc.lang, 101, 110) {
         return "en"
     }
 
@@ -345,7 +642,8 @@ pub fn detect_language(doc: HtmlDocument, opts: AuditOptions) -> str {
 }
 
 priv fn is_en_vowel(b: u8) -> bool {
-    b == 97 || b == 101 || b == 105 || b == 111 || b == 117 || b == 121
+    // Bitmask for a(0), e(4), i(8), o(14), u(20), y(24) = 0x01104111 = 17842449
+    b >= 97 && b <= 122 && (((17842449 >> (b - 97).to_u64()) & 1) != 0)
 }
 
 priv fn count_syllables_en(word: str) -> u64 {
@@ -366,7 +664,7 @@ priv fn count_syllables_en(word: str) -> u64 {
             last3 = last2
             last2 = last1
             last1 = b
-            let v = is_en_vowel(b)
+            let v = ((17842449 >> (b - 97).to_u64()) & 1) != 0
             if v && !prev_vowel {
                 count += 1
             }
@@ -381,7 +679,6 @@ priv fn count_syllables_en(word: str) -> u64 {
         return 1
     }
 
-    // Silent trailing 'e' (unless consonant + "le" like "table", or "ee"/"ye")
     if last1 == 101 && last2 != 101 && last2 != 121 {
         let keep_le = last2 == 108 && letter_count >= 3 && !is_en_vowel(last3)
         if !keep_le && count > 1 {
@@ -389,7 +686,6 @@ priv fn count_syllables_en(word: str) -> u64 {
         }
     }
 
-    // Silent trailing "ed" unless preceded by 't' or 'd'
     if last1 == 100 && last2 == 101 && letter_count >= 4 {
         if last3 != 116 && last3 != 100 && !is_en_vowel(last3) && count > 1 {
             count -= 1
@@ -417,9 +713,8 @@ priv fn is_es_vowel(c: u32) -> bool {
     is_es_strong_vowel(c) || is_es_weak_vowel(c)
 }
 
-priv fn count_syllables_es_buf(word: str, mut cps: Vec<u32>) -> u64 {
+priv fn rd_count_syllables_es_bytes_buf(wb: [u8], mut cps: Vec<u32>) -> u64 {
     cps.clear()
-    let wb: [u8] = word
     let wn = wb.len()
     let pos: u64 = 0
     while pos < wn {
@@ -431,13 +726,19 @@ priv fn count_syllables_es_buf(word: str, mut cps: Vec<u32>) -> u64 {
                 cps.push((b + 32).to_u32())
             }
             pos += 1
-        } else {
-            let dec = std.text.decode_char(word, pos)
-            let lc = lower_codepoint(dec.c)
+        } else if b >= 192 && b < 224 && pos + 1 < wn {
+            let cp = (((b & 31).to_u32()) << 6) | ((wb[pos + 1] & 63).to_u32())
+            let lc = lower_codepoint(cp)
             if is_letter_cp(lc) {
                 cps.push(lc)
             }
-            pos += if dec.len > 0 { dec.len } else { 1 }
+            pos += 2
+        } else if b >= 224 && b < 240 && pos + 2 < wn {
+            pos += 3
+        } else if b >= 240 && pos + 3 < wn {
+            pos += 4
+        } else {
+            pos += 1
         }
     }
     let n = cps.len()
@@ -487,7 +788,8 @@ priv fn count_syllables_es_buf(word: str, mut cps: Vec<u32>) -> u64 {
 
 priv fn count_syllables_es(word: str) -> u64 {
     let cps: Vec<u32> = Vec.with_capacity(16)
-    count_syllables_es_buf(word, mut cps)
+    let wb: [u8] = word
+    rd_count_syllables_es_bytes_buf(wb, mut cps)
 }
 
 priv fn has_any_word_range(text: str, from: u64, to: u64) -> bool {
@@ -595,418 +897,701 @@ priv fn format_score_int(val: f64) -> str {
     std.text.show(clamped)
 }
 
-priv fn is_en_transition_word(w: str) -> bool {
+priv fn rd_is_en_transition_word(w: [u8]) -> bool {
     let n = w.len()
     if n < 3 || n > 12 {
         return false
     }
-    w == "however"
-        || w == "therefore"
-        || w == "moreover"
-        || w == "furthermore"
-        || w == "additionally"
-        || w == "consequently"
-        || w == "meanwhile"
-        || w == "nevertheless"
-        || w == "nonetheless"
-        || w == "instead"
-        || w == "otherwise"
-        || w == "similarly"
-        || w == "likewise"
-        || w == "specifically"
-        || w == "notably"
-        || w == "importantly"
-        || w == "finally"
-        || w == "first"
-        || w == "second"
-        || w == "third"
-        || w == "next"
-        || w == "then"
-        || w == "thus"
-        || w == "hence"
-        || w == "accordingly"
-        || w == "besides"
-        || w == "indeed"
-        || w == "although"
-        || w == "though"
-        || w == "because"
-        || w == "since"
-        || w == "while"
-        || w == "whereas"
-        || w == "unless"
-        || w == "until"
-        || w == "also"
-        || w == "yet"
-        || w == "still"
-        || w == "afterward"
-        || w == "afterwards"
-        || w == "eventually"
-        || w == "overall"
+    let c0 = w[0]
+    if c0 == 97 {
+        rd_bytes_eq(w, "also")
+            || rd_bytes_eq(w, "although")
+            || rd_bytes_eq(w, "afterward")
+            || rd_bytes_eq(w, "afterwards")
+            || rd_bytes_eq(w, "accordingly")
+            || rd_bytes_eq(w, "additionally")
+    } else if c0 == 98 {
+        rd_bytes_eq(w, "because") || rd_bytes_eq(w, "besides")
+    } else if c0 == 99 {
+        rd_bytes_eq(w, "consequently")
+    } else if c0 == 101 {
+        rd_bytes_eq(w, "eventually")
+    } else if c0 == 102 {
+        rd_bytes_eq(w, "first") || rd_bytes_eq(w, "finally") || rd_bytes_eq(w, "furthermore")
+    } else if c0 == 104 {
+        rd_bytes_eq(w, "however") || rd_bytes_eq(w, "hence")
+    } else if c0 == 105 {
+        rd_bytes_eq(w, "instead") || rd_bytes_eq(w, "indeed") || rd_bytes_eq(w, "importantly")
+    } else if c0 == 108 {
+        rd_bytes_eq(w, "likewise")
+    } else if c0 == 109 {
+        rd_bytes_eq(w, "moreover") || rd_bytes_eq(w, "meanwhile")
+    } else if c0 == 110 {
+        rd_bytes_eq(w, "next") || rd_bytes_eq(w, "notably") || rd_bytes_eq(w, "nonetheless") || rd_bytes_eq(w, "nevertheless")
+    } else if c0 == 111 {
+        rd_bytes_eq(w, "overall") || rd_bytes_eq(w, "otherwise")
+    } else if c0 == 115 {
+        rd_bytes_eq(w, "since")
+            || rd_bytes_eq(w, "still")
+            || rd_bytes_eq(w, "second")
+            || rd_bytes_eq(w, "similarly")
+            || rd_bytes_eq(w, "specifically")
+    } else if c0 == 116 {
+        rd_bytes_eq(w, "then")
+            || rd_bytes_eq(w, "thus")
+            || rd_bytes_eq(w, "third")
+            || rd_bytes_eq(w, "though")
+            || rd_bytes_eq(w, "therefore")
+    } else if c0 == 117 {
+        rd_bytes_eq(w, "until") || rd_bytes_eq(w, "unless")
+    } else if c0 == 119 {
+        rd_bytes_eq(w, "while") || rd_bytes_eq(w, "whereas")
+    } else if c0 == 121 {
+        rd_bytes_eq(w, "yet")
+    } else {
+        false
+    }
 }
 
-priv fn has_en_transition_phrase_words(words: Vec<str>) -> bool {
-    let n = words.len()
+priv fn rd_has_en_transition_phrase(arena: [u8], spans: Vec<RdWordSpan>) -> bool {
+    let n = spans.len()
     if n < 2 {
         return false
     }
     for i in 0..(n - 1) {
-        let w0 = words[i]
-        let w1 = words[i + 1]
-        if w0 == "for" {
-            if w1 == "example" || w1 == "instance" {
+        let s0 = spans[i]
+        let len0 = s0.len
+        if len0 < 2 || len0 > 5 {
+            continue
+        }
+        let c0 = arena[s0.start]
+        if c0 == 102 {
+            // "for", "first"
+            let w0 = arena[s0.start..(s0.start + len0)]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w0, "for") {
+                if rd_bytes_eq(w1, "example") || rd_bytes_eq(w1, "instance") {
+                    return true
+                }
+            } else if rd_bytes_eq(w0, "first") {
+                if i + 2 < n && rd_bytes_eq(w1, "of") {
+                    let s2 = spans[i + 2]
+                    if rd_bytes_eq(arena[s2.start..(s2.start + s2.len)], "all") {
+                        return true
+                    }
+                }
+            }
+        } else if c0 == 105 && len0 == 2 && arena[s0.start + 1] == 110 {
+            // "in"
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w1, "addition")
+                || rd_bytes_eq(w1, "contrast")
+                || rd_bytes_eq(w1, "conclusion")
+                || rd_bytes_eq(w1, "summary")
+                || rd_bytes_eq(w1, "particular")
+                || rd_bytes_eq(w1, "fact")
+            {
                 return true
             }
-        } else if w0 == "in" {
-            if w1 == "addition" || w1 == "contrast" || w1 == "conclusion" || w1 == "summary" || w1 == "particular" || w1 == "fact" {
-                return true
+            if i + 2 < n && rd_bytes_eq(w1, "other") {
+                let s2 = spans[i + 2]
+                if rd_bytes_eq(arena[s2.start..(s2.start + s2.len)], "words") {
+                    return true
+                }
             }
-            if i + 2 < n && w1 == "other" && words[i + 2] == "words" {
-                return true
+        } else if c0 == 97 {
+            // "as", "at", "above"
+            let w0 = arena[s0.start..(s0.start + len0)]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w0, "as") {
+                if i + 2 < n {
+                    let s2 = spans[i + 2]
+                    let w2 = arena[s2.start..(s2.start + s2.len)]
+                    if (rd_bytes_eq(w1, "a") && rd_bytes_eq(w2, "result"))
+                        || (rd_bytes_eq(w1, "well") && rd_bytes_eq(w2, "as"))
+                    {
+                        return true
+                    }
+                }
+            } else if rd_bytes_eq(w0, "at") {
+                if i + 3 < n && rd_bytes_eq(w1, "the") {
+                    let s2 = spans[i + 2]
+                    let s3 = spans[i + 3]
+                    if rd_bytes_eq(arena[s2.start..(s2.start + s2.len)], "same")
+                        && rd_bytes_eq(arena[s3.start..(s3.start + s3.len)], "time")
+                    {
+                        return true
+                    }
+                }
+            } else if rd_bytes_eq(w0, "above") {
+                if rd_bytes_eq(w1, "all") {
+                    return true
+                }
             }
-        } else if w0 == "as" {
-            if i + 2 < n && ((w1 == "a" && words[i + 2] == "result") || (w1 == "well" && words[i + 2] == "as")) {
-                return true
+        } else if c0 == 111 && len0 == 2 {
+            // "on", "of"
+            let b1 = arena[s0.start + 1]
+            if b1 == 110 {
+                if i + 3 < n {
+                    let s1 = spans[i + 1]
+                    let s2 = spans[i + 2]
+                    let s3 = spans[i + 3]
+                    if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "the")
+                        && rd_bytes_eq(arena[s2.start..(s2.start + s2.len)], "other")
+                        && rd_bytes_eq(arena[s3.start..(s3.start + s3.len)], "hand")
+                    {
+                        return true
+                    }
+                }
+            } else if b1 == 102 {
+                let s1 = spans[i + 1]
+                if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "course") {
+                    return true
+                }
             }
-        } else if w0 == "on" {
-            if i + 3 < n && w1 == "the" && words[i + 2] == "other" && words[i + 3] == "hand" {
-                return true
+        } else if c0 == 101 && len0 == 4 {
+            let w0 = arena[s0.start..(s0.start + len0)]
+            if rd_bytes_eq(w0, "even") {
+                let s1 = spans[i + 1]
+                if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "though") {
+                    return true
+                }
             }
-        } else if w0 == "at" {
-            if i + 3 < n && w1 == "the" && words[i + 2] == "same" && words[i + 3] == "time" {
-                return true
+        } else if c0 == 115 {
+            // "such", "so"
+            let w0 = arena[s0.start..(s0.start + len0)]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w0, "such") {
+                if rd_bytes_eq(w1, "as") {
+                    return true
+                }
+            } else if rd_bytes_eq(w0, "so") {
+                if rd_bytes_eq(w1, "that") {
+                    return true
+                }
             }
-        } else if w0 == "above" {
-            if w1 == "all" {
-                return true
-            }
-        } else if w0 == "even" {
-            if w1 == "though" {
-                return true
-            }
-        } else if w0 == "such" {
-            if w1 == "as" {
-                return true
-            }
-        } else if w0 == "due" {
-            if w1 == "to" {
-                return true
-            }
-        } else if w0 == "of" {
-            if w1 == "course" {
-                return true
-            }
-        } else if w0 == "so" {
-            if w1 == "that" {
-                return true
-            }
-        } else if w0 == "first" {
-            if i + 2 < n && w1 == "of" && words[i + 2] == "all" {
-                return true
+        } else if c0 == 100 && len0 == 3 {
+            let w0 = arena[s0.start..(s0.start + len0)]
+            if rd_bytes_eq(w0, "due") {
+                let s1 = spans[i + 1]
+                if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "to") {
+                    return true
+                }
             }
         }
     }
     false
 }
 
-priv fn is_es_transition_word(w: str) -> bool {
+priv fn rd_is_es_transition_word(w: [u8]) -> bool {
     let n = w.len()
     if n < 2 || n > 16 {
         return false
     }
-    w == "además"
-        || w == "ademas"
-        || w == "asimismo"
-        || w == "finalmente"
-        || w == "primero"
-        || w == "segundo"
-        || w == "tercero"
-        || w == "luego"
-        || w == "después"
-        || w == "despues"
-        || w == "antes"
-        || w == "entonces"
-        || w == "también"
-        || w == "tambien"
-        || w == "tampoco"
-        || w == "aunque"
-        || w == "porque"
-        || w == "mientras"
-        || w == "cuando"
-        || w == "donde"
-        || w == "si"
-        || w == "como"
-        || w == "según"
-        || w == "segun"
-        || w == "igualmente"
-        || w == "incluso"
-        || w == "pero"
-        || w == "sino"
-        || w == "pues"
-        || w == "así"
-        || w == "asi"
-        || w == "consecuentemente"
-        || w == "posteriormente"
-        || w == "anteriormente"
-        || w == "ciertamente"
-        || w == "efectivamente"
+    let c0 = w[0]
+    if c0 == 97 {
+        rd_bytes_eq(w, "así")
+            || rd_bytes_eq(w, "asi")
+            || rd_bytes_eq(w, "antes")
+            || rd_bytes_eq(w, "aunque")
+            || rd_bytes_eq(w, "además")
+            || rd_bytes_eq(w, "ademas")
+            || rd_bytes_eq(w, "asimismo")
+            || rd_bytes_eq(w, "anteriormente")
+    } else if c0 == 99 {
+        rd_bytes_eq(w, "como")
+            || rd_bytes_eq(w, "cuando")
+            || rd_bytes_eq(w, "ciertamente")
+            || rd_bytes_eq(w, "consecuentemente")
+    } else if c0 == 100 {
+        rd_bytes_eq(w, "donde") || rd_bytes_eq(w, "después") || rd_bytes_eq(w, "despues")
+    } else if c0 == 101 {
+        rd_bytes_eq(w, "entonces") || rd_bytes_eq(w, "efectivamente")
+    } else if c0 == 102 {
+        rd_bytes_eq(w, "finalmente")
+    } else if c0 == 105 {
+        rd_bytes_eq(w, "incluso") || rd_bytes_eq(w, "igualmente")
+    } else if c0 == 108 {
+        rd_bytes_eq(w, "luego")
+    } else if c0 == 109 {
+        rd_bytes_eq(w, "mientras")
+    } else if c0 == 112 {
+        rd_bytes_eq(w, "pero")
+            || rd_bytes_eq(w, "pues")
+            || rd_bytes_eq(w, "porque")
+            || rd_bytes_eq(w, "primero")
+            || rd_bytes_eq(w, "posteriormente")
+    } else if c0 == 115 {
+        rd_bytes_eq(w, "si")
+            || rd_bytes_eq(w, "sino")
+            || rd_bytes_eq(w, "según")
+            || rd_bytes_eq(w, "segun")
+            || rd_bytes_eq(w, "segundo")
+    } else if c0 == 116 {
+        rd_bytes_eq(w, "tercero")
+            || rd_bytes_eq(w, "tampoco")
+            || rd_bytes_eq(w, "también")
+            || rd_bytes_eq(w, "tambien")
+    } else {
+        false
+    }
 }
 
-priv fn has_es_transition_phrase_words(words: Vec<str>) -> bool {
-    let n = words.len()
+priv fn rd_has_es_transition_phrase(arena: [u8], spans: Vec<RdWordSpan>) -> bool {
+    let n = spans.len()
     if n < 2 {
         return false
     }
     for i in 0..(n - 1) {
-        let w0 = words[i]
-        let w1 = words[i + 1]
-        if w0 == "por" {
-            if w1 == "eso" || w1 == "ejemplo" || w1 == "consiguiente" {
-                return true
-            }
-            if i + 2 < n {
-                let w2 = words[i + 2]
-                if (w1 == "lo" && w2 == "tanto")
-                    || (w1 == "otro" && w2 == "lado")
-                    || (w1 == "otra" && w2 == "parte")
-                {
+        let s0 = spans[i]
+        let len0 = s0.len
+        if len0 > 8 {
+            continue
+        }
+        let c0 = arena[s0.start]
+        if c0 == 112 {
+            // "por", "puesto"
+            let w0 = arena[s0.start..(s0.start + len0)]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w0, "por") {
+                if rd_bytes_eq(w1, "eso") || rd_bytes_eq(w1, "ejemplo") || rd_bytes_eq(w1, "consiguiente") {
+                    return true
+                }
+                if i + 2 < n {
+                    let s2 = spans[i + 2]
+                    let w2 = arena[s2.start..(s2.start + s2.len)]
+                    if (rd_bytes_eq(w1, "lo") && rd_bytes_eq(w2, "tanto"))
+                        || (rd_bytes_eq(w1, "otro") && rd_bytes_eq(w2, "lado"))
+                        || (rd_bytes_eq(w1, "otra") && rd_bytes_eq(w2, "parte"))
+                    {
+                        return true
+                    }
+                }
+            } else if rd_bytes_eq(w0, "puesto") {
+                if rd_bytes_eq(w1, "que") {
                     return true
                 }
             }
-        } else if w0 == "en" {
-            if w1 == "cambio" || w1 == "consecuencia" || w1 == "resumen" || w1 == "conclusión" || w1 == "realidad" || w1 == "particular" {
+        } else if c0 == 101 && len0 == 2 {
+            // "en", "es"
+            let b1 = arena[s0.start + 1]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if b1 == 110 {
+                if rd_bytes_eq(w1, "cambio")
+                    || rd_bytes_eq(w1, "consecuencia")
+                    || rd_bytes_eq(w1, "resumen")
+                    || rd_bytes_eq(w1, "conclusión")
+                    || rd_bytes_eq(w1, "realidad")
+                    || rd_bytes_eq(w1, "particular")
+                {
+                    return true
+                }
+                if i + 2 < n && (rd_bytes_eq(w1, "primer") || rd_bytes_eq(w1, "segundo")) {
+                    let s2 = spans[i + 2]
+                    if rd_bytes_eq(arena[s2.start..(s2.start + s2.len)], "lugar") {
+                        return true
+                    }
+                }
+            } else if b1 == 115 {
+                if rd_bytes_eq(w1, "decir") {
+                    return true
+                }
+            }
+        } else if c0 == 100 {
+            // "de", "debido"
+            let w0 = arena[s0.start..(s0.start + len0)]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w0, "de") {
+                if rd_bytes_eq(w1, "hecho") {
+                    return true
+                }
+                if i + 2 < n {
+                    let s2 = spans[i + 2]
+                    let w2 = arena[s2.start..(s2.start + s2.len)]
+                    if (rd_bytes_eq(w1, "este") && rd_bytes_eq(w2, "modo"))
+                        || (rd_bytes_eq(w1, "igual") && rd_bytes_eq(w2, "manera"))
+                    {
+                        return true
+                    }
+                }
+            } else if rd_bytes_eq(w0, "debido") {
+                if rd_bytes_eq(w1, "a") {
+                    return true
+                }
+            }
+        } else if c0 == 115 {
+            // "sin", "sobre"
+            let w0 = arena[s0.start..(s0.start + len0)]
+            let s1 = spans[i + 1]
+            let w1 = arena[s1.start..(s1.start + s1.len)]
+            if rd_bytes_eq(w0, "sin") {
+                if rd_bytes_eq(w1, "embargo") {
+                    return true
+                }
+            } else if rd_bytes_eq(w0, "sobre") {
+                if rd_bytes_eq(w1, "todo") {
+                    return true
+                }
+            }
+        } else if c0 == 110 && len0 == 2 && arena[s0.start + 1] == 111 {
+            // "no"
+            let s1 = spans[i + 1]
+            if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "obstante") {
                 return true
             }
-            if i + 2 < n && (w1 == "primer" || w1 == "segundo") && words[i + 2] == "lugar" {
+        } else if c0 == 111 && len0 == 1 {
+            // "o"
+            let s1 = spans[i + 1]
+            if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "sea") {
                 return true
             }
-        } else if w0 == "de" {
-            if w1 == "hecho" {
+        } else if c0 == 121 && len0 == 2 && arena[s0.start + 1] == 97 {
+            // "ya"
+            let s1 = spans[i + 1]
+            if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "que") {
                 return true
             }
-            if i + 2 < n && ((w1 == "este" && words[i + 2] == "modo") || (w1 == "igual" && words[i + 2] == "manera")) {
-                return true
+        } else if c0 == 109 && len0 == 8 {
+            if rd_bytes_eq(arena[s0.start..(s0.start + len0)], "mientras") {
+                let s1 = spans[i + 1]
+                if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "tanto") {
+                    return true
+                }
             }
-        } else if w0 == "sin" {
-            if w1 == "embargo" {
-                return true
+        } else if c0 == 97 {
+            // "a", "así"
+            if len0 == 1 {
+                if i + 2 < n {
+                    let s1 = spans[i + 1]
+                    let s2 = spans[i + 2]
+                    if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "pesar")
+                        && rd_bytes_eq(arena[s2.start..(s2.start + s2.len)], "de")
+                    {
+                        return true
+                    }
+                }
+            } else if len0 == 4 && rd_bytes_eq(arena[s0.start..(s0.start + len0)], "así") {
+                let s1 = spans[i + 1]
+                if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "que") {
+                    return true
+                }
             }
-        } else if w0 == "no" {
-            if w1 == "obstante" {
-                return true
-            }
-        } else if w0 == "es" {
-            if w1 == "decir" {
-                return true
-            }
-        } else if w0 == "o" {
-            if w1 == "sea" {
-                return true
-            }
-        } else if w0 == "ya" {
-            if w1 == "que" {
-                return true
-            }
-        } else if w0 == "puesto" {
-            if w1 == "que" {
-                return true
-            }
-        } else if w0 == "mientras" {
-            if w1 == "tanto" {
-                return true
-            }
-        } else if w0 == "así" {
-            if w1 == "que" {
-                return true
-            }
-        } else if w0 == "a" {
-            if i + 2 < n && w1 == "pesar" && words[i + 2] == "de" {
-                return true
-            }
-        } else if w0 == "gracias" {
-            if w1 == "a" {
-                return true
-            }
-        } else if w0 == "debido" {
-            if w1 == "a" {
-                return true
-            }
-        } else if w0 == "sobre" {
-            if w1 == "todo" {
-                return true
+        } else if c0 == 103 && len0 == 7 {
+            if rd_bytes_eq(arena[s0.start..(s0.start + len0)], "gracias") {
+                let s1 = spans[i + 1]
+                if rd_bytes_eq(arena[s1.start..(s1.start + s1.len)], "a") {
+                    return true
+                }
             }
         }
     }
     false
 }
 
-priv fn sentence_has_transition(words: Vec<str>, lang_is_es: bool) -> bool {
-    let n = words.len()
+priv fn rd_sentence_has_transition(arena: [u8], spans: Vec<RdWordSpan>, lang_is_es: bool) -> bool {
+    let n = spans.len()
     if lang_is_es {
         for i in 0..n {
-            if is_es_transition_word(words[i]) {
+            let sp = spans[i]
+            if rd_is_es_transition_word(arena[sp.start..(sp.start + sp.len)]) {
                 return true
             }
         }
-        has_es_transition_phrase_words(words)
+        rd_has_es_transition_phrase(arena, spans)
     } else {
         for i in 0..n {
-            if is_en_transition_word(words[i]) {
+            let sp = spans[i]
+            if rd_is_en_transition_word(arena[sp.start..(sp.start + sp.len)]) {
                 return true
             }
         }
-        has_en_transition_phrase_words(words)
+        rd_has_en_transition_phrase(arena, spans)
     }
 }
 
-priv fn is_en_be_aux(w: str) -> bool {
+priv fn rd_is_en_be_aux(w: [u8]) -> bool {
     let n = w.len()
     if n < 2 || n > 5 {
         return false
     }
-    w == "am" || w == "is" || w == "are" || w == "was" || w == "were" || w == "be" || w == "been" || w == "being"
+    let c0 = w[0]
+    if c0 == 105 {
+        n == 2 && w[1] == 115
+    } else if c0 == 97 {
+        (n == 2 && w[1] == 109) || (n == 3 && w[1] == 114 && w[2] == 101)
+    } else if c0 == 119 {
+        rd_bytes_eq(w, "was") || rd_bytes_eq(w, "were")
+    } else if c0 == 98 {
+        rd_bytes_eq(w, "be") || rd_bytes_eq(w, "been") || rd_bytes_eq(w, "being")
+    } else {
+        false
+    }
 }
 
-priv fn is_en_bridge_adverb(w: str) -> bool {
-    w == "not"
-        || w == "never"
-        || w == "always"
-        || w == "often"
-        || w == "also"
-        || w == "just"
-        || w == "already"
-        || w == "still"
-        || w == "being"
-        || w == "been"
-        || w == "now"
-        || (w.len() >= 4 && w.ends_with("ly"))
+priv fn rd_is_en_bridge_adverb(w: [u8]) -> bool {
+    let n = w.len()
+    if n >= 4 && w[n - 2] == 108 && w[n - 1] == 121 {
+        return true
+    }
+    if n < 3 || n > 7 {
+        return false
+    }
+    let c0 = w[0]
+    if c0 == 110 {
+        rd_bytes_eq(w, "not") || rd_bytes_eq(w, "now") || rd_bytes_eq(w, "never")
+    } else if c0 == 97 {
+        rd_bytes_eq(w, "also") || rd_bytes_eq(w, "always") || rd_bytes_eq(w, "already")
+    } else if c0 == 98 {
+        rd_bytes_eq(w, "been") || rd_bytes_eq(w, "being")
+    } else if c0 == 111 {
+        rd_bytes_eq(w, "often")
+    } else if c0 == 106 {
+        rd_bytes_eq(w, "just")
+    } else if c0 == 115 {
+        rd_bytes_eq(w, "still")
+    } else {
+        false
+    }
 }
 
-priv fn is_en_irregular_participle(w: str) -> bool {
-    w == "built"
-        || w == "bought"
-        || w == "brought"
-        || w == "caught"
-        || w == "chosen"
-        || w == "done"
-        || w == "drawn"
-        || w == "driven"
-        || w == "eaten"
-        || w == "fallen"
-        || w == "felt"
-        || w == "found"
-        || w == "forgotten"
-        || w == "forgiven"
-        || w == "frozen"
-        || w == "given"
-        || w == "grown"
-        || w == "heard"
-        || w == "held"
-        || w == "hidden"
-        || w == "kept"
-        || w == "known"
-        || w == "laid"
-        || w == "led"
-        || w == "left"
-        || w == "lent"
-        || w == "lost"
-        || w == "made"
-        || w == "meant"
-        || w == "met"
-        || w == "paid"
-        || w == "put"
-        || w == "ridden"
-        || w == "risen"
-        || w == "said"
-        || w == "seen"
-        || w == "sent"
-        || w == "set"
-        || w == "shaken"
-        || w == "shown"
-        || w == "shut"
-        || w == "sold"
-        || w == "spoken"
-        || w == "spent"
-        || w == "spread"
-        || w == "stolen"
-        || w == "struck"
-        || w == "sworn"
-        || w == "swept"
-        || w == "taken"
-        || w == "taught"
-        || w == "thought"
-        || w == "thrown"
-        || w == "told"
-        || w == "torn"
-        || w == "understood"
-        || w == "woken"
-        || w == "worn"
-        || w == "won"
-        || w == "written"
+priv fn rd_is_en_irregular_participle(w: [u8]) -> bool {
+    let n = w.len()
+    if n < 3 || n > 10 {
+        return false
+    }
+    let c0 = w[0]
+    if c0 == 98 {
+        rd_bytes_eq(w, "built") || rd_bytes_eq(w, "bought") || rd_bytes_eq(w, "brought")
+    } else if c0 == 99 {
+        rd_bytes_eq(w, "caught") || rd_bytes_eq(w, "chosen")
+    } else if c0 == 100 {
+        rd_bytes_eq(w, "done") || rd_bytes_eq(w, "drawn") || rd_bytes_eq(w, "driven")
+    } else if c0 == 101 {
+        rd_bytes_eq(w, "eaten")
+    } else if c0 == 102 {
+        rd_bytes_eq(w, "felt")
+            || rd_bytes_eq(w, "found")
+            || rd_bytes_eq(w, "fallen")
+            || rd_bytes_eq(w, "frozen")
+            || rd_bytes_eq(w, "forgiven")
+            || rd_bytes_eq(w, "forgotten")
+    } else if c0 == 103 {
+        rd_bytes_eq(w, "given") || rd_bytes_eq(w, "grown")
+    } else if c0 == 104 {
+        rd_bytes_eq(w, "held") || rd_bytes_eq(w, "heard") || rd_bytes_eq(w, "hidden")
+    } else if c0 == 107 {
+        rd_bytes_eq(w, "kept") || rd_bytes_eq(w, "known")
+    } else if c0 == 108 {
+        rd_bytes_eq(w, "led")
+            || rd_bytes_eq(w, "laid")
+            || rd_bytes_eq(w, "left")
+            || rd_bytes_eq(w, "lent")
+            || rd_bytes_eq(w, "lost")
+    } else if c0 == 109 {
+        rd_bytes_eq(w, "met") || rd_bytes_eq(w, "made") || rd_bytes_eq(w, "meant")
+    } else if c0 == 112 {
+        rd_bytes_eq(w, "put") || rd_bytes_eq(w, "paid")
+    } else if c0 == 114 {
+        rd_bytes_eq(w, "risen") || rd_bytes_eq(w, "ridden")
+    } else if c0 == 115 {
+        rd_bytes_eq(w, "set")
+            || rd_bytes_eq(w, "said")
+            || rd_bytes_eq(w, "seen")
+            || rd_bytes_eq(w, "sent")
+            || rd_bytes_eq(w, "shut")
+            || rd_bytes_eq(w, "sold")
+            || rd_bytes_eq(w, "shown")
+            || rd_bytes_eq(w, "spent")
+            || rd_bytes_eq(w, "sworn")
+            || rd_bytes_eq(w, "swept")
+            || rd_bytes_eq(w, "shaken")
+            || rd_bytes_eq(w, "spoken")
+            || rd_bytes_eq(w, "spread")
+            || rd_bytes_eq(w, "stolen")
+            || rd_bytes_eq(w, "struck")
+    } else if c0 == 116 {
+        rd_bytes_eq(w, "told")
+            || rd_bytes_eq(w, "torn")
+            || rd_bytes_eq(w, "taken")
+            || rd_bytes_eq(w, "taught")
+            || rd_bytes_eq(w, "thrown")
+            || rd_bytes_eq(w, "thought")
+    } else if c0 == 117 {
+        rd_bytes_eq(w, "understood")
+    } else if c0 == 119 {
+        rd_bytes_eq(w, "won") || rd_bytes_eq(w, "worn") || rd_bytes_eq(w, "woken") || rd_bytes_eq(w, "written")
+    } else {
+        false
+    }
 }
 
-priv fn is_en_participle(w: str) -> bool {
-    let b: [u8] = w
-    let n = b.len()
-    if n >= 4 && b[n - 2] == 101 && b[n - 1] == 100 {
-        if w == "need" || w == "seed" || w == "feed" || w == "bleed" || w == "speed" || w == "weed" || w == "indeed" || w == "hundred" || w == "naked" || w == "wicked" {
-            return false
+priv fn rd_is_en_participle(w: [u8]) -> bool {
+    let n = w.len()
+    if n >= 4 && w[n - 2] == 101 && w[n - 1] == 100 {
+        if n <= 7 {
+            let c0 = w[0]
+            if c0 == 110 {
+                if rd_bytes_eq(w, "need") || rd_bytes_eq(w, "naked") {
+                    return false
+                }
+            } else if c0 == 115 {
+                if rd_bytes_eq(w, "seed") || rd_bytes_eq(w, "speed") {
+                    return false
+                }
+            } else if c0 == 102 {
+                if rd_bytes_eq(w, "feed") {
+                    return false
+                }
+            } else if c0 == 98 {
+                if rd_bytes_eq(w, "bleed") {
+                    return false
+                }
+            } else if c0 == 119 {
+                if rd_bytes_eq(w, "weed") || rd_bytes_eq(w, "wicked") {
+                    return false
+                }
+            } else if c0 == 105 {
+                if rd_bytes_eq(w, "indeed") {
+                    return false
+                }
+            } else if c0 == 104 {
+                if rd_bytes_eq(w, "hundred") {
+                    return false
+                }
+            }
         }
         return true
     }
-    is_en_irregular_participle(w)
+    rd_is_en_irregular_participle(w)
 }
 
-priv fn is_es_ser_aux(w: str) -> bool {
+priv fn rd_is_es_ser_aux(w: [u8]) -> bool {
     let n = w.len()
     if n < 2 || n > 7 {
         return false
     }
-    w == "es"
-        || w == "son"
-        || w == "fue"
-        || w == "fueron"
-        || w == "era"
-        || w == "eran"
-        || w == "será"
-        || w == "serán"
-        || w == "sería"
-        || w == "serían"
-        || w == "sido"
-        || w == "siendo"
-        || w == "sea"
-        || w == "sean"
+    let c0 = w[0]
+    if c0 == 101 {
+        rd_bytes_eq(w, "es") || rd_bytes_eq(w, "era") || rd_bytes_eq(w, "eran")
+    } else if c0 == 102 {
+        rd_bytes_eq(w, "fue") || rd_bytes_eq(w, "fueron")
+    } else if c0 == 115 {
+        rd_bytes_eq(w, "son")
+            || rd_bytes_eq(w, "sea")
+            || rd_bytes_eq(w, "sean")
+            || rd_bytes_eq(w, "sido")
+            || rd_bytes_eq(w, "siendo")
+            || rd_bytes_eq(w, "será")
+            || rd_bytes_eq(w, "serán")
+            || rd_bytes_eq(w, "sería")
+            || rd_bytes_eq(w, "serían")
+    } else {
+        false
+    }
 }
 
-priv fn is_es_bridge_adverb(w: str) -> bool {
-    w == "no"
-        || w == "muy"
-        || w == "ya"
-        || w == "siempre"
-        || w == "nunca"
-        || w == "también"
-        || w == "siendo"
-        || w == "sido"
-        || (w.len() >= 6 && w.ends_with("mente"))
-}
-
-priv fn is_es_participle(w: str) -> bool {
-    if w == "hecho" || w == "hecha" || w == "hechos" || w == "hechas"
-        || w == "dicho" || w == "dicha" || w == "dichos" || w == "dichas"
-        || w == "escrito" || w == "escrita" || w == "escritos" || w == "escritas"
-        || w == "visto" || w == "vista" || w == "vistos" || w == "vistas"
-        || w == "puesto" || w == "puesta" || w == "puestos" || w == "puestas"
-        || w == "abierto" || w == "abierta" || w == "abiertos" || w == "abiertas"
-        || w == "cubierto" || w == "cubierta" || w == "cubiertos" || w == "cubiertas"
-        || w == "roto" || w == "rota" || w == "rotos" || w == "rotas"
-        || w == "resuelto" || w == "resuelta" || w == "resueltos" || w == "resueltas"
-    {
+priv fn rd_is_es_bridge_adverb(w: [u8]) -> bool {
+    let n = w.len()
+    if n >= 6 && rd_bytes_ends_with(w, "mente") {
         return true
     }
-    if w.len() >= 5 {
-        if w.ends_with("ado") || w.ends_with("ada") || w.ends_with("ados") || w.ends_with("adas")
-            || w.ends_with("ido") || w.ends_with("ida") || w.ends_with("idos") || w.ends_with("idas")
-        {
-            if w == "estado" || w == "lado" || w == "mercado" || w == "resultado" || w == "contenido" || w == "sentido" || w == "partido" || w == "sonido" || w == "pedido" {
+    if n < 2 || n > 8 {
+        return false
+    }
+    let c0 = w[0]
+    if c0 == 110 {
+        rd_bytes_eq(w, "no") || rd_bytes_eq(w, "nunca")
+    } else if c0 == 109 {
+        rd_bytes_eq(w, "muy")
+    } else if c0 == 121 {
+        rd_bytes_eq(w, "ya")
+    } else if c0 == 115 {
+        rd_bytes_eq(w, "sido") || rd_bytes_eq(w, "siendo") || rd_bytes_eq(w, "siempre")
+    } else if c0 == 116 {
+        rd_bytes_eq(w, "también")
+    } else {
+        false
+    }
+}
+
+priv fn rd_is_es_participle(w: [u8]) -> bool {
+    let n = w.len()
+    if n < 4 {
+        return false
+    }
+    let c0 = w[0]
+    if n <= 9 {
+        if c0 == 104 {
+            if rd_bytes_eq(w, "hecho") || rd_bytes_eq(w, "hecha") || rd_bytes_eq(w, "hechos") || rd_bytes_eq(w, "hechas") {
+                return true
+            }
+        } else if c0 == 100 {
+            if rd_bytes_eq(w, "dicho") || rd_bytes_eq(w, "dicha") || rd_bytes_eq(w, "dichos") || rd_bytes_eq(w, "dichas") {
+                return true
+            }
+        } else if c0 == 101 {
+            if rd_bytes_eq(w, "escrito") || rd_bytes_eq(w, "escrita") || rd_bytes_eq(w, "escritos") || rd_bytes_eq(w, "escritas") {
+                return true
+            }
+        } else if c0 == 118 {
+            if rd_bytes_eq(w, "visto") || rd_bytes_eq(w, "vista") || rd_bytes_eq(w, "vistos") || rd_bytes_eq(w, "vistas") {
+                return true
+            }
+        } else if c0 == 112 {
+            if rd_bytes_eq(w, "puesto") || rd_bytes_eq(w, "puesta") || rd_bytes_eq(w, "puestos") || rd_bytes_eq(w, "puestas") {
+                return true
+            }
+        } else if c0 == 97 {
+            if rd_bytes_eq(w, "abierto") || rd_bytes_eq(w, "abierta") || rd_bytes_eq(w, "abiertos") || rd_bytes_eq(w, "abiertas") {
+                return true
+            }
+        } else if c0 == 99 {
+            if rd_bytes_eq(w, "cubierto") || rd_bytes_eq(w, "cubierta") || rd_bytes_eq(w, "cubiertos") || rd_bytes_eq(w, "cubiertas") {
+                return true
+            }
+        } else if c0 == 114 {
+            if rd_bytes_eq(w, "roto")
+                || rd_bytes_eq(w, "rota")
+                || rd_bytes_eq(w, "rotos")
+                || rd_bytes_eq(w, "rotas")
+                || rd_bytes_eq(w, "resuelto")
+                || rd_bytes_eq(w, "resuelta")
+                || rd_bytes_eq(w, "resueltos")
+                || rd_bytes_eq(w, "resueltas")
+            {
+                return true
+            }
+        }
+    }
+    if n >= 5 {
+        let last = w[n - 1]
+        let is_reg = if last == 111 || last == 97 {
+            // 'o' or 'a': check "ad[oa]" or "id[oa]"
+            w[n - 2] == 100 && (w[n - 3] == 97 || w[n - 3] == 105)
+        } else if last == 115 {
+            // 's': check "ad[oa]s" or "id[oa]s"
+            (w[n - 2] == 111 || w[n - 2] == 97) && w[n - 3] == 100 && (w[n - 4] == 97 || w[n - 4] == 105)
+        } else {
+            false
+        }
+        if is_reg {
+            if rd_bytes_eq(w, "estado")
+                || rd_bytes_eq(w, "lado")
+                || rd_bytes_eq(w, "mercado")
+                || rd_bytes_eq(w, "resultado")
+                || rd_bytes_eq(w, "contenido")
+                || rd_bytes_eq(w, "sentido")
+                || rd_bytes_eq(w, "partido")
+                || rd_bytes_eq(w, "sonido")
+                || rd_bytes_eq(w, "pedido")
+            {
                 return false
             }
             return true
@@ -1015,50 +1600,84 @@ priv fn is_es_participle(w: str) -> bool {
     false
 }
 
-priv fn is_es_se_passive_verb(w: str) -> bool {
-    if w.len() < 3 {
+priv fn rd_is_es_se_passive_verb(w: [u8]) -> bool {
+    let n = w.len()
+    if n < 3 || n > 12 {
         return false
     }
-    w == "vende" || w == "venden"
-        || w == "alquila" || w == "alquilan"
-        || w == "utiliza" || w == "utilizan"
-        || w == "usa" || w == "usan"
-        || w == "recomienda" || w == "recomiendan"
-        || w == "construyó" || w == "construyeron"
-        || w == "realizó" || w == "realizaron"
-        || w == "aprobó" || w == "aprobaron"
-        || w == "publicó" || w == "publicaron"
-        || w == "ofrece" || w == "ofrecen"
-        || w == "muestra" || w == "muestran"
-        || w == "requiere" || w == "requieren"
-        || w == "necesita" || w == "necesitan"
-        || w == "calcula" || w == "calculan"
-        || w == "evalúa" || w == "evalúan"
-        || w == "aplica" || w == "aplican"
-        || w == "considera" || w == "consideran"
-        || w == "permite" || w == "permiten"
-        || w == "encuentra" || w == "encuentran"
-        || w == "produce" || w == "producen"
+    let c0 = w[0]
+    if c0 == 97 {
+        rd_bytes_eq(w, "alquila")
+            || rd_bytes_eq(w, "alquilan")
+            || rd_bytes_eq(w, "aprobó")
+            || rd_bytes_eq(w, "aprobaron")
+            || rd_bytes_eq(w, "aplica")
+            || rd_bytes_eq(w, "aplican")
+    } else if c0 == 99 {
+        rd_bytes_eq(w, "construyó")
+            || rd_bytes_eq(w, "construyeron")
+            || rd_bytes_eq(w, "calcula")
+            || rd_bytes_eq(w, "calculan")
+            || rd_bytes_eq(w, "considera")
+            || rd_bytes_eq(w, "consideran")
+    } else if c0 == 101 {
+        rd_bytes_eq(w, "evalúa")
+            || rd_bytes_eq(w, "evalúan")
+            || rd_bytes_eq(w, "encuentra")
+            || rd_bytes_eq(w, "encuentran")
+    } else if c0 == 109 {
+        rd_bytes_eq(w, "muestra") || rd_bytes_eq(w, "muestran")
+    } else if c0 == 110 {
+        rd_bytes_eq(w, "necesita") || rd_bytes_eq(w, "necesitan")
+    } else if c0 == 111 {
+        rd_bytes_eq(w, "ofrece") || rd_bytes_eq(w, "ofrecen")
+    } else if c0 == 112 {
+        rd_bytes_eq(w, "publicó")
+            || rd_bytes_eq(w, "publicaron")
+            || rd_bytes_eq(w, "permite")
+            || rd_bytes_eq(w, "permiten")
+            || rd_bytes_eq(w, "produce")
+            || rd_bytes_eq(w, "producen")
+    } else if c0 == 114 {
+        rd_bytes_eq(w, "recomienda")
+            || rd_bytes_eq(w, "recomiendan")
+            || rd_bytes_eq(w, "realizó")
+            || rd_bytes_eq(w, "realizaron")
+            || rd_bytes_eq(w, "requiere")
+            || rd_bytes_eq(w, "requieren")
+    } else if c0 == 117 {
+        rd_bytes_eq(w, "usa") || rd_bytes_eq(w, "usan") || rd_bytes_eq(w, "utiliza") || rd_bytes_eq(w, "utilizan")
+    } else if c0 == 118 {
+        rd_bytes_eq(w, "vende") || rd_bytes_eq(w, "venden")
+    } else {
+        false
+    }
 }
 
-priv fn sentence_is_passive(words: Vec<str>, lang_is_es: bool) -> bool {
-    let n = words.len()
+priv fn rd_sentence_is_passive(arena: [u8], spans: Vec<RdWordSpan>, lang_is_es: bool) -> bool {
+    let n = spans.len()
     if n < 2 {
         return false
     }
     if lang_is_es {
         for i in 0..(n - 1) {
-            let w = words[i]
-            if is_es_ser_aux(w) {
-                let next1 = words[i + 1]
-                if is_es_participle(next1) {
+            let s0 = spans[i]
+            let w = arena[s0.start..(s0.start + s0.len)]
+            if rd_is_es_ser_aux(w) {
+                let s1 = spans[i + 1]
+                let next1 = arena[s1.start..(s1.start + s1.len)]
+                if rd_is_es_participle(next1) {
                     return true
                 }
-                if i + 2 < n && is_es_bridge_adverb(next1) && is_es_participle(words[i + 2]) {
-                    return true
+                if i + 2 < n && rd_is_es_bridge_adverb(next1) {
+                    let s2 = spans[i + 2]
+                    if rd_is_es_participle(arena[s2.start..(s2.start + s2.len)]) {
+                        return true
+                    }
                 }
-            } else if w == "se" {
-                if is_es_se_passive_verb(words[i + 1]) {
+            } else if s0.len == 2 && w[0] == 115 && w[1] == 101 {
+                let s1 = spans[i + 1]
+                if rd_is_es_se_passive_verb(arena[s1.start..(s1.start + s1.len)]) {
                     return true
                 }
             }
@@ -1066,14 +1685,19 @@ priv fn sentence_is_passive(words: Vec<str>, lang_is_es: bool) -> bool {
         false
     } else {
         for i in 0..(n - 1) {
-            let w = words[i]
-            if is_en_be_aux(w) {
-                let next1 = words[i + 1]
-                if is_en_participle(next1) {
+            let s0 = spans[i]
+            let w = arena[s0.start..(s0.start + s0.len)]
+            if rd_is_en_be_aux(w) {
+                let s1 = spans[i + 1]
+                let next1 = arena[s1.start..(s1.start + s1.len)]
+                if rd_is_en_participle(next1) {
                     return true
                 }
-                if i + 2 < n && is_en_bridge_adverb(next1) && is_en_participle(words[i + 2]) {
-                    return true
+                if i + 2 < n && rd_is_en_bridge_adverb(next1) {
+                    let s2 = spans[i + 2]
+                    if rd_is_en_participle(arena[s2.start..(s2.start + s2.len)]) {
+                        return true
+                    }
                 }
             }
         }
@@ -1096,34 +1720,36 @@ priv struct ReadabilityAccum {
     repeated_word: str,
 }
 
-priv fn process_sentence_words(
-    words: Vec<str>,
+priv fn rd_process_sentence_spans(
+    arena: [u8],
+    spans: Vec<RdWordSpan>,
     lang_is_es: bool,
+    precomputed_syllables: u64,
     mut cps: Vec<u32>,
     mut acc: ReadabilityAccum,
-    mut prev_first_word: str,
+    mut prev_first: std.bytes.Bytes,
     mut current_run: u64,
 ) {
-    let wc = words.len()
+    let wc = spans.len()
     if wc == 0 {
         return
     }
     acc.total_sentences += 1
-    let sent_syllables: u64 = 0
-    if lang_is_es {
+    let sent_syllables: u64 = if lang_is_es {
+        let s: u64 = 0
         for i in 0..wc {
-            sent_syllables += count_syllables_es_buf(words[i], mut cps)
+            let sp = spans[i]
+            s += rd_count_syllables_es_bytes_buf(arena[sp.start..(sp.start + sp.len)], mut cps)
         }
+        s
     } else {
-        for i in 0..wc {
-            sent_syllables += count_syllables_en(words[i])
-        }
+        precomputed_syllables
     }
     acc.total_words += wc
     acc.total_syllables += sent_syllables
     // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
     if wc < 5 {
-        prev_first_word = ""
+        prev_first.clear()
         current_run = 0
         return
     }
@@ -1133,25 +1759,27 @@ priv fn process_sentence_words(
     if wc > 20 {
         acc.long_sentences += 1
     }
-    if sentence_has_transition(words, lang_is_es) {
+    if rd_sentence_has_transition(arena, spans, lang_is_es) {
         acc.transition_sentences += 1
     }
-    if sentence_is_passive(words, lang_is_es) {
+    if rd_sentence_is_passive(arena, spans, lang_is_es) {
         acc.passive_sentences += 1
     }
 
-    let first = words[0]
-    if first == prev_first_word {
+    let s0 = spans[0]
+    let first = arena[s0.start..(s0.start + s0.len)]
+    if !prev_first.is_empty() && rd_bytes_eq(first, prev_first.view_of()) {
         current_run += 1
         if current_run == 3 {
             acc.consecutive_runs += 1
-            acc.repeated_word = first.clone()
+            acc.repeated_word = std.text.from_utf8_lossy(first)
         }
         if current_run > acc.max_consecutive_run {
             acc.max_consecutive_run = current_run
         }
     } else {
-        prev_first_word = first.clone()
+        prev_first.clear()
+        prev_first.push_bytes(first)
         current_run = 1
     }
 }
@@ -1159,20 +1787,45 @@ priv fn process_sentence_words(
 priv fn scan_block_sentences(
     text: str,
     lang_is_es: bool,
-    mut words_buf: Vec<str>,
-    mut word_scratch: std.bytes.Bytes,
+    mut word_arena: std.bytes.Bytes,
+    mut spans_buf: Vec<RdWordSpan>,
     mut abbrev_scratch: std.bytes.Bytes,
+    mut prev_first: std.bytes.Bytes,
     mut cps: Vec<u32>,
     mut acc: ReadabilityAccum,
-) {
+) -> u64 {
     let tb: [u8] = text
     let n = tb.len()
-    let prev_first_word = ""
+    prev_first.clear()
     let current_run: u64 = 0
+    let pwc: u64 = 0
+    let in_ws_word = false
     let start: u64 = 0
     let i: u64 = 0
     while i < n {
         let b = tb[i]
+        if b > 63 {
+            if !in_ws_word {
+                pwc += 1
+                in_ws_word = true
+            }
+            i += 1
+            continue
+        }
+        if b == 32 {
+            in_ws_word = false
+            i += 1
+            continue
+        }
+        if b <= 13 && b >= 9 && b != 11 {
+            in_ws_word = false
+            i += 1
+            continue
+        }
+        if !in_ws_word {
+            pwc += 1
+            in_ws_word = true
+        }
         if b == 46 || b == 33 || b == 63 {
             let is_boundary = false
             if b == 33 || b == 63 {
@@ -1220,14 +1873,21 @@ priv fn scan_block_sentences(
                 while end < n && (tb[end] == 46 || tb[end] == 33 || tb[end] == 63 || tb[end] == 34 || tb[end] == 39 || tb[end] == 41) {
                     end += 1
                 }
-                extract_words_range_into(text, start, end, mut words_buf, mut word_scratch)
-                if !words_buf.is_empty() {
-                    process_sentence_words(
-                        words_buf,
+                let syl: u64 = if lang_is_es {
+                    rd_extract_words_range_arena(text, start, end, mut word_arena, mut spans_buf)
+                    0
+                } else {
+                    rd_extract_words_en_arena(text, start, end, mut word_arena, mut spans_buf)
+                }
+                if !spans_buf.is_empty() {
+                    rd_process_sentence_spans(
+                        word_arena.view_of(),
+                        spans_buf,
                         lang_is_es,
+                        syl,
                         mut cps,
                         mut acc,
-                        mut prev_first_word,
+                        mut prev_first,
                         mut current_run,
                     )
                 }
@@ -1239,18 +1899,26 @@ priv fn scan_block_sentences(
         i += 1
     }
     if start < n {
-        extract_words_range_into(text, start, n, mut words_buf, mut word_scratch)
-        if !words_buf.is_empty() {
-            process_sentence_words(
-                words_buf,
+        let syl: u64 = if lang_is_es {
+            rd_extract_words_range_arena(text, start, n, mut word_arena, mut spans_buf)
+            0
+        } else {
+            rd_extract_words_en_arena(text, start, n, mut word_arena, mut spans_buf)
+        }
+        if !spans_buf.is_empty() {
+            rd_process_sentence_spans(
+                word_arena.view_of(),
+                spans_buf,
                 lang_is_es,
+                syl,
                 mut cps,
                 mut acc,
-                mut prev_first_word,
+                mut prev_first,
                 mut current_run,
             )
         }
     }
+    pwc
 }
 
 pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
@@ -1273,30 +1941,42 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
         repeated_word: "",
     }
 
-    let words_buf: Vec<str> = Vec.with_capacity(32)
-    let word_scratch = std.bytes.Bytes.with_capacity(32)
+    let word_arena = std.bytes.Bytes.with_capacity(512)
+    let spans_buf: Vec<RdWordSpan> = Vec.with_capacity(64)
     let abbrev_scratch = std.bytes.Bytes.with_capacity(16)
+    let prev_first = std.bytes.Bytes.with_capacity(32)
     let cps: Vec<u32> = Vec.with_capacity(32)
+
+    let long_paras: u64 = 0
+    let max_para_words: u64 = 0
 
     if !doc.paragraphs.is_empty() {
         for p in doc.paragraphs {
-            scan_block_sentences(
+            let pwc = scan_block_sentences(
                 p,
                 lang_is_es,
-                mut words_buf,
-                mut word_scratch,
+                mut word_arena,
+                mut spans_buf,
                 mut abbrev_scratch,
+                mut prev_first,
                 mut cps,
                 mut acc,
             )
+            if pwc > max_para_words {
+                max_para_words = pwc
+            }
+            if pwc > 150 {
+                long_paras += 1
+            }
         }
     } else if !doc.body_text.is_empty() {
-        scan_block_sentences(
+        let _ = scan_block_sentences(
             doc.body_text,
             lang_is_es,
-            mut words_buf,
-            mut word_scratch,
+            mut word_arena,
+            mut spans_buf,
             mut abbrev_scratch,
+            mut prev_first,
             mut cps,
             mut acc,
         )
@@ -1440,17 +2120,6 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
     }
 
     // 3. Paragraph length (> 150 words)
-    let long_paras: u64 = 0
-    let max_para_words: u64 = 0
-    for p in doc.paragraphs {
-        let pwc = count_words(p)
-        if pwc > max_para_words {
-            max_para_words = pwc
-        }
-        if pwc > 150 {
-            long_paras += 1
-        }
-    }
     if long_paras == 0 {
         results.push(make_check(
             "readability-paragraph-length",
