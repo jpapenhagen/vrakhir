@@ -15,6 +15,20 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 - **Built for AI agent context windows:** Compact output sorts errors first, groups repeated per-page site issues with one `fix:` line, and supports `--errors-only`, `--top N`, `--no-link-check`, `--format json`, and `--format markdown`.
 - **Automatic SQLite history and diffs:** Saves every run to `vrakhir.db` next to the binary (override with `--db PATH` or `$VRAKHIR_DB`, or skip with `--no-save`). Attach a `--note` to any run and see score deltas, fixed checks, and regressions on the next run.
 
+## Performance
+
+`vrakhir` ships as a **~1.0 MB** stripped native binary with zero interpreter or runtime startup overhead.
+
+Measured on a real 435 KB, 1,438-word page running all 31 SEO, readability, and AEO checks (`v0.1.1`):
+
+| Target | Wall time | Notes |
+| --- | --- | --- |
+| Local HTML file (`--no-save`) | **~1 ms** | Full parse, readability, JSON-LD, and SEO/AEO checks |
+| Live `localhost` URL (`--no-save`) | **~27 ms** | Dominated by HTTP response (~22 to 26 ms); `vrakhir` CPU is ~5 ms |
+| Live `localhost` URL (with SQLite history) | **~35 ms** | Adds ~7 ms to record the run and compute diffs in `vrakhir.db` |
+
+Because a single-page check takes milliseconds instead of seconds, you can let your AI agent run `vrakhir` after every edit or save in its tight feedback loop without waiting on the tool.
+
 ## Install
 
 Install a prebuilt native binary (Linux x86_64, Linux arm64, or macOS arm64). Only `curl` and `sqlite3` are needed at runtime (no Blood toolchain required):
