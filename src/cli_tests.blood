@@ -793,3 +793,150 @@ test "cli_end_to_end_fail_on_regression_and_no_save_zero_db_overhead" {
         assert(site2 == 1)
     }
 }
+
+test "cli_canonical_mismatch_flags_scheme_host_path_and_skips_local_files" {
+    assert(canonical_urls_match("https://example.com/guide/", "https://example.com:443/guide?utm=1"))
+    assert(canonical_mismatch_reason("https://example.com/guide", "https://example.com/guide/").is_empty())
+    assert(canonical_mismatch_reason("http://example.com/guide", "https://example.com/guide") == "scheme")
+    assert(canonical_mismatch_reason("https://www.example.com/guide", "https://example.com/guide") == "host")
+    assert(canonical_mismatch_reason("https://example.com/other", "https://example.com/guide") == "path")
+    assert(canonical_mismatch_reason("https://example.com/guide", "/index.html").is_empty())
+
+    let html = sample_good_html()
+    let opts_match = AuditOptions {
+        url: "https://example.com/technical-seo-guide/",
+        keyphrases: [],
+        synonyms: [],
+        lang: "en",
+    }
+    let rep_match = audit_html_document("good.html", html, opts_match)
+    let has_mismatch_ok = false
+    for c in rep_match.checks {
+        if c.id == "seo-canonical-mismatch" {
+            has_mismatch_ok = true
+        }
+    }
+    assert(!has_mismatch_ok)
+
+    let opts_diff = AuditOptions {
+        url: "http://www.example.com/old-slug",
+        keyphrases: [],
+        synonyms: [],
+        lang: "en",
+    }
+    let rep_diff = audit_html_document("good.html", html, opts_diff)
+    let found_mismatch = false
+    for c in rep_diff.checks {
+        if c.id == "seo-canonical-mismatch" {
+            found_mismatch = true
+            assert(c.severity == "warning")
+            assert(c.detail.contains("scheme"))
+            assert(c.detail.contains("host"))
+            assert(c.detail.contains("path"))
+            assert(!c.fix.is_empty())
+        }
+    }
+    assert(found_mismatch)
+
+    // Local file without --url emits no mismatch check
+    let opts_local = default_audit_options()
+    let rep_local = audit_html_document("good.html", html, opts_local)
+    let has_local_mismatch = false
+    for c in rep_local.checks {
+        if c.id == "seo-canonical-mismatch" {
+            has_local_mismatch = true
+        }
+    }
+    assert(!has_local_mismatch)
+}
+
+test "cli_canonical_target_and_og_image_probe_parsing_and_checks" {
+    let raw = "https://example.com/ok\t200\t0\thttps://example.com/ok\nhttps://example.com/redir\t200\t2\thttps://example.com/final\nhttps://example.com/gone\t404\t0\thttps://example.com/gone\nhttps://example.com/img.png\t404\t0\thttps://example.com/img.png\n"
+    let probes = parse_batch_probe_lines(raw)
+
+    let .Some(m_ok) = probes.lookup("https://example.com/ok") else {
+        assert(false)
+        return
+    }
+    assert(canonical_target_check("https://example.com/ok", m_ok) is .None)
+
+    let .Some(m_redir) = probes.lookup("https://example.com/redir") else {
+        assert(false)
+        return
+    }
+    let c_redir = canonical_target_check("https://example.com/redir", m_redir)
+    assert(c_redir is .Some(c) && c.id == "seo-canonical-target" && c.severity == "error" && c.detail.contains("redirected 2") && c.fix.contains("https://example.com/final"))
+
+    let .Some(m_gone) = probes.lookup("https://example.com/gone") else {
+        assert(false)
+        return
+    }
+    let c_gone = canonical_target_check("https://example.com/gone", m_gone)
+    assert(c_gone is .Some(c) && c.id == "seo-canonical-target" && c.severity == "error" && c.detail.contains("HTTP 404"))
+
+    let c_unreach = canonical_target_check("https://example.com/down", HttpProbeMeta { status_code: 0, num_redirects: 0, final_url: "" })
+    assert(c_unreach is .Some(c) && c.id == "seo-canonical-target" && c.severity == "error")
+
+    // og:image status checks
+    assert(og_image_status_check("https://example.com/ok.png", 200) is .None)
+    let og_404 = og_image_status_check("https://example.com/img.png", 404)
+    assert(og_404 is .Some(c) && c.id == "seo-og-image-status" && c.severity == "error" && c.detail.contains("404") && !c.fix.is_empty())
+    let og_0 = og_image_status_check("https://example.com/dead.png", 0)
+    assert(og_0 is .Some(c) && c.id == "seo-og-image-status" && c.severity == "error")
+}
+
+test "cli_sitemap_health_check_summarizes_healthy_and_unhealthy_urls" {
+    let healthy = build_sitemap_health_check(5, [], [], [], [])
+    assert(healthy.id == "site-sitemap-health")
+    assert(healthy.severity == "good")
+    assert(healthy.detail.contains("5 sitemap URL(s)"))
+
+    let warn_only = build_sitemap_health_check(4, [], ["https://example.com/old"], [], ["https://example.com/alt"])
+    assert(warn_only.id == "site-sitemap-health")
+    assert(warn_only.severity == "warning")
+    assert(warn_only.detail.contains("redirected (1)"))
+    assert(warn_only.detail.contains("canonical mismatch (1)"))
+
+    let err_health = build_sitemap_health_check(
+        6,
+        ["https://example.com/404"],
+        ["https://example.com/301"],
+        ["https://example.com/private"],
+        ["https://example.com/dup"],
+    )
+    assert(err_health.id == "site-sitemap-health")
+    assert(err_health.severity == "error")
+    assert(err_health.detail.contains("non-200 (1)"))
+    assert(err_health.detail.contains("noindex (1)"))
+    assert(!err_health.fix.is_empty())
+}
+
+test "cli_probe_ai_bots_flag_and_bot_probe_line_parser" {
+    let c = parse_cli_args(["check", "https://example.com", "--probe-ai-bots", "--no-link-check"])?
+    match c {
+        CliCommand.Check(cfg) => {
+            assert(cfg.probe_ai_bots)
+            assert(cfg.no_link_check)
+        },
+        _ => assert(false),
+    }
+
+    let s = parse_cli_args(["site", "https://example.com", "--probe-ai-bots"])?
+    match s {
+        CliCommand.Site(cfg) => {
+            assert(cfg.probe_ai_bots)
+        },
+        _ => assert(false),
+    }
+
+    assert(help_text().contains("--probe-ai-bots"))
+    assert(subcommand_help_text("check").contains("--probe-ai-bots"))
+    assert(subcommand_help_text("site").contains("--probe-ai-bots"))
+
+    let raw = "GPTBot\t403\tchallenge\nClaudeBot\t200\t\nPerplexityBot\t429\n"
+    let parsed = parse_bot_probe_lines(raw)
+    assert(parsed.len() == 3)
+    assert(parsed[0].bot == "GPTBot" && parsed[0].status_code == 403 && parsed[0].cf_mitigated == "challenge")
+    assert(parsed[1].bot == "ClaudeBot" && parsed[1].status_code == 200 && parsed[1].cf_mitigated.is_empty())
+    assert(parsed[2].bot == "PerplexityBot" && parsed[2].status_code == 429 && parsed[2].cf_mitigated.is_empty())
+}

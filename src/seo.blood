@@ -799,12 +799,11 @@ priv fn is_clean_slug(slug: str) -> bool {
     true
 }
 
-priv fn is_valid_http_url(url: str) -> bool {
-    let trimmed = url.trim()
-    let lower = to_ascii_lower(trimmed)
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+pub fn is_valid_http_url(url: str) -> bool {
+    if !is_http_url(url) {
         return false
     }
+    let trimmed = url.trim()
     let host = extract_host(trimmed)
     if host.is_empty() {
         return false
@@ -2819,7 +2818,110 @@ priv fn is_valid_hreflang_code(code: str) -> bool {
         && ((reg.len() == 2 && is_ascii_alpha(reg)) || (reg.len() == 3 && is_ascii_digits(reg)))
 }
 
-priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>) {
+priv struct ParsedHttpUrl {
+    scheme: str,
+    host: str,
+    path: str,
+}
+
+priv fn parse_http_url_parts(url: str) -> Option<ParsedHttpUrl> {
+    if !is_http_url(url) {
+        return .None
+    }
+    let trimmed = url.trim()
+    let lower = to_ascii_lower(trimmed)
+    let scheme = ""
+    let host_start: u64 = 0
+    if lower.starts_with("https://") {
+        scheme = "https"
+        host_start = 8
+    } else if lower.starts_with("http://") {
+        scheme = "http"
+        host_start = 7
+    } else {
+        return .None
+    }
+    let n = trimmed.len()
+    let host_end = host_start
+    while host_end < n {
+        let c = trimmed.byte(host_end)
+        if c == 47 || c == 63 || c == 35 {
+            break
+        }
+        host_end += 1
+    }
+    if host_end <= host_start {
+        return .None
+    }
+    let host = lower[host_start..host_end].clone()
+    if scheme == "http" && host.ends_with(":80") {
+        host = host[0..(host.len() - 3)].clone()
+    } else if scheme == "https" && host.ends_with(":443") {
+        host = host[0..(host.len() - 4)].clone()
+    }
+
+    let path_end = host_end
+    while path_end < n {
+        let c = trimmed.byte(path_end)
+        if c == 63 || c == 35 {
+            break
+        }
+        path_end += 1
+    }
+    let raw_path = if host_end < path_end {
+        trimmed[host_end..path_end].clone()
+    } else {
+        "/"
+    }
+    let norm_path = if raw_path.len() > 1 && raw_path.ends_with("/") {
+        raw_path[0..(raw_path.len() - 1)].clone()
+    } else if raw_path.is_empty() {
+        "/"
+    } else {
+        raw_path
+    }
+    .Some(ParsedHttpUrl {
+        scheme: move scheme,
+        host: move host,
+        path: move norm_path,
+    })
+}
+
+pub fn canonical_mismatch_reason(canonical_url: str, page_url: str) -> str {
+    let .Some(c) = parse_http_url_parts(canonical_url) else {
+        return ""
+    }
+    let .Some(p) = parse_http_url_parts(page_url) else {
+        return ""
+    }
+    let diffs: Vec<str> = []
+    if c.scheme != p.scheme {
+        diffs.push("scheme")
+    }
+    if c.host != p.host {
+        diffs.push("host")
+    }
+    if c.path != p.path {
+        diffs.push("path")
+    }
+    if diffs.is_empty() {
+        ""
+    } else {
+        std.text.join(diffs, ", ")
+    }
+}
+
+pub fn canonical_urls_match(canonical_url: str, page_url: str) -> bool {
+    let .Some(c) = parse_http_url_parts(canonical_url) else {
+        return false
+    }
+    let .Some(p) = parse_http_url_parts(page_url) else {
+        return false
+    }
+    c.scheme == p.scheme && c.host == p.host && c.path == p.path
+}
+
+priv fn check_technical_and_social(doc: HtmlDocument, page_url: str, mut out: Vec<CheckResult>) {
     // Canonical
     let canon = doc.canonical.trim()
     if canon.is_empty() {
@@ -2849,6 +2951,19 @@ priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>)
             "Canonical URL is set to '$canon'.",
             "",
         ))
+        if !page_url.is_empty() && is_http_url(page_url) {
+            let mismatch = canonical_mismatch_reason(canon, page_url)
+            if !mismatch.is_empty() {
+                out.push(make_check(
+                    "seo-canonical-mismatch",
+                    Category.Technical,
+                    Severity.Warning,
+                    "Canonical URL does not match page URL",
+                    "Canonical '$canon' differs from page URL '$page_url' ($mismatch mismatch).",
+                    "Update <link rel=\"canonical\" href=\"...\"> to match the page's final URL (scheme, host, and path), or confirm that consolidating to '$canon' is intentional.",
+                ))
+            }
+        }
     }
 
     // Meta robots / noindex
@@ -3737,7 +3852,7 @@ pub fn run_seo_checks_fast(
     } else {
         check_links(doc, mut out)
     }
-    check_technical_and_social(doc, mut out)
+    check_technical_and_social(doc, base_url, mut out)
     check_json_ld(doc, mut out)
 
     out
@@ -3778,7 +3893,7 @@ pub fn run_seo_checks_with_word_count(doc: HtmlDocument, opts: AuditOptions, wor
     check_content_and_keyphrases(doc, word_count, title_norm, keyphrases, synonyms, mut out)
     check_images(doc, keyphrases, synonyms, matcher, mut out)
     check_links(doc, mut out)
-    check_technical_and_social(doc, mut out)
+    check_technical_and_social(doc, opts.url, mut out)
     check_json_ld(doc, mut out)
 
     out

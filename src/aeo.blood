@@ -971,6 +971,89 @@ priv fn is_crawler_allowed(groups: Vec<RobotsGroup>, bot_name: str) -> bool {
     }
 }
 
+pub struct BotProbeResult {
+    pub bot: str,
+    pub status_code: u64,
+    pub cf_mitigated: str,
+}
+
+pub fn key_ai_crawlers() -> Vec<str> {
+    ["GPTBot", "ClaudeBot", "PerplexityBot", "OAI-SearchBot"]
+}
+
+pub fn allowed_key_ai_crawlers(robots_txt_opt: Option<str>) -> Vec<str> {
+    let bots = key_ai_crawlers()
+    let .Some(content) = robots_txt_opt else {
+        return bots
+    }
+    if content.trim().is_empty() {
+        return bots
+    }
+    let groups = parse_robots_groups(content)
+    let allowed: Vec<str> = []
+    for bot in bots {
+        if is_crawler_allowed(groups, bot) {
+            allowed.push(bot.clone())
+        }
+    }
+    allowed
+}
+
+pub fn check_ai_crawler_waf_blocks(
+    normal_status: u64,
+    allowed_bots: Vec<str>,
+    probe_results: Vec<BotProbeResult>,
+    has_robots_txt: bool,
+) -> Option<CheckResult> {
+    if normal_status != 200 || allowed_bots.is_empty() {
+        return .None
+    }
+    let blocked: Vec<str> = []
+    let probed: u64 = 0
+    for r in probe_results {
+        if !allowed_bots.contains(r.bot) {
+            continue
+        }
+        probed += 1
+        let cf_low = to_ascii_lower(r.cf_mitigated.trim())
+        let is_cf_challenge = cf_low.contains("challenge")
+        if r.status_code == 403 || r.status_code == 429 || r.status_code == 503 || is_cf_challenge {
+            if is_cf_challenge {
+                blocked.push("${r.bot} (HTTP ${r.status_code}, cf-mitigated: ${r.cf_mitigated.trim()})")
+            } else {
+                blocked.push("${r.bot} (HTTP ${r.status_code})")
+            }
+        }
+    }
+    if probed == 0 {
+        return .None
+    }
+    if blocked.is_empty() {
+        return .Some(make_check(
+            "aeo-crawler-waf-block",
+            Category.Aeo,
+            Severity.Good,
+            "Allowed AI crawlers are reachable",
+            "Probed $probed allowed AI crawler User-Agent(s); none received 403/429/503 or Cloudflare challenge responses (UA-based check).",
+            "",
+        ))
+    }
+    let policy_note = if has_robots_txt {
+        "robots.txt allows"
+    } else {
+        "no robots.txt blocks"
+    }
+    let joined = std.text.join(blocked, ", ")
+    .Some(make_check(
+        "aeo-crawler-waf-block",
+        Category.Aeo,
+        Severity.Warning,
+        "AI crawlers allowed by robots.txt are blocked by CDN/WAF",
+        "Normal fetch returned HTTP 200 and $policy_note these crawler(s), but User-Agent probes were blocked: $joined (checks User-Agent-based CDN/WAF rules).",
+        "Update your CDN/WAF bot-management rules (e.g. Cloudflare, Akamai, AWS WAF) to allow these AI crawlers or align robots.txt with your intended access policy.",
+    ))
+}
+
 pub fn check_robots_txt(content: str) -> Vec<CheckResult> {
     let results: Vec<CheckResult> = []
     if content.trim().is_empty() {
