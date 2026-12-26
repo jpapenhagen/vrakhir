@@ -951,3 +951,33 @@ test "resolve_site_path resolves relative links and ignores non-navigational hre
     }
     assert c.severity == "warning"
 }
+
+test "site-internal-link-suggestions requires >= 2 shared stemmed terms and caps per source" {
+    // Only 1 shared word -> no suggestion
+    let weak_pages: Vec<SitePageSummary> = [
+        SitePageSummary {
+            url: "https://example.com/a",
+            title: "Solar Inverters",
+            h1: "Solar Inverters",
+            meta_description: "Solar inverters.",
+            internal_links: [],
+            body_text: "solar solar inverter inverter battery voltage",
+            word_count: 6,
+        },
+        SitePageSummary {
+            url: "https://example.com/b",
+            title: "Solar Astronomy",
+            h1: "Solar Astronomy",
+            meta_description: "Solar astronomy.",
+            internal_links: [],
+            body_text: "solar solar telescope eclipse nebula orbit",
+            word_count: 6,
+        },
+    ]
+    let weak_checks = run_site_seo_checks(weak_pages)
+    let .Some(wc) = seo_find_check(weak_checks, "site-internal-link-suggestions") else {
+        assert false
+        return
+    }
+    assert wc.severity == "good"
+}

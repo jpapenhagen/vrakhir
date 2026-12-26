@@ -2138,6 +2138,13 @@ priv struct TermCount {
     count: u64,
 }
 
+priv struct LinkSuggestionCandidate {
+    src_idx: u64,
+    dst_idx: u64,
+    shared_count: u64,
+    summary: str,
+}
+
 priv fn is_prominent_noise(w: str) -> bool {
     if w == "http"
         || w == "https"
@@ -2167,8 +2174,11 @@ priv fn extract_prominent_terms(text: str) -> Vec<str> {
     let counts: Map<str, u64> = Map.new()
     for w in words {
         if w.len() >= 4 && !is_stopword(w) && !is_prominent_noise(w) {
-            let prev = counts.lookup(w) ?? 0
-            counts.insert(w.clone(), prev + 1)
+            let s = stem_token(w)
+            if s.len() >= 4 && !is_stopword(s) && !is_prominent_noise(s) {
+                let prev = counts.lookup(s) ?? 0
+                counts.insert(move s, prev + 1)
+            }
         }
     }
     let pairs: Vec<TermCount> = []
@@ -2391,7 +2401,7 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
         }
     }
 
-    // 4. Internal link suggestions between unlinked pages sharing prominent terms
+    // 4. Internal link suggestions between unlinked pages sharing >= 2 prominent stemmed terms
     if pages.len() > 1 {
         let page_terms: Vec<Vec<str>> = []
         for p in pages {
@@ -2399,13 +2409,10 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
             page_terms.push(extract_prominent_terms(combined))
         }
 
-        let suggestions: Vec<str> = []
+        let candidates: Vec<LinkSuggestionCandidate> = []
         for i in 0..pages.len() {
-            if suggestions.len() >= 5 {
-                break
-            }
             for j in 0..pages.len() {
-                if i == j || suggestions.len() >= 5 {
+                if i == j {
                     continue
                 }
                 let target_path = page_paths[j].clone()
@@ -2421,15 +2428,57 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
                 }
                 let shared: Vec<str> = []
                 for t in page_terms[i] {
-                    if page_terms[j].contains(t) && shared.len() < 3 {
+                    if page_terms[j].contains(t) {
                         shared.push(t.clone())
                     }
                 }
-                if !shared.is_empty() {
-                    let s_terms = std.text.join(shared, ", ")
-                    suggestions.push("${pages[i].url} -> ${pages[j].url} (shared: $s_terms)")
+                if shared.len() >= 2 {
+                    let display: Vec<str> = []
+                    let dlim = if shared.len() < 3 { shared.len() } else { 3 }
+                    for k in 0..dlim {
+                        display.push(shared[k].clone())
+                    }
+                    let s_terms = std.text.join(display, ", ")
+                    candidates.push(LinkSuggestionCandidate {
+                        src_idx: i,
+                        dst_idx: j,
+                        shared_count: shared.len(),
+                        summary: "${pages[i].url} -> ${pages[j].url} (shared: $s_terms)",
+                    })
                 }
             }
+        }
+
+        candidates.sort_by { a, b =>
+            if a.shared_count > b.shared_count {
+                Ordering.Less
+            } else if a.shared_count < b.shared_count {
+                Ordering.Greater
+            } else if a.src_idx < b.src_idx {
+                Ordering.Less
+            } else if a.src_idx > b.src_idx {
+                Ordering.Greater
+            } else if a.dst_idx < b.dst_idx {
+                Ordering.Less
+            } else if a.dst_idx > b.dst_idx {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        }
+
+        let suggestions: Vec<str> = []
+        let per_src: Map<u64, u64> = Map.new()
+        for cand in candidates {
+            if suggestions.len() >= 5 {
+                break
+            }
+            let used = per_src.lookup(cand.src_idx) ?? 0
+            if used >= 2 {
+                continue
+            }
+            per_src.insert(cand.src_idx, used + 1)
+            suggestions.push(cand.summary.clone())
         }
 
         if suggestions.is_empty() {
