@@ -1829,6 +1829,8 @@ priv fn inspect_schema_object(
                                 validate_entity_fields(node, t, mut missing_notes)
                             }
                         }
+                    } else {
+                        errors.push("block #$block_idx @graph[$i] is not a JSON object")
                     }
                 }
             }

@@ -810,3 +810,25 @@ test "JSON-LD validates ItemList, WebPage/CollectionPage, and nested offers pric
     assert c.detail.contains("CollectionPage missing [url]")
     assert c.detail.contains("offers.priceCurrency")
 }
+
+test "JSON-LD reports non-object @graph elements as schema errors" {
+    let html = """
+<html lang="en">
+<head>
+    <title>Malformed Graph Schema Test Page</title>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@graph": [{"@type": "WebSite", "name": "Demo", "url": "https://example.com"}, "not-an-object"]}
+    </script>
+</head>
+<body><h1>Demo</h1><p>Body.</p></body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/")
+    let checks = run_seo_checks(doc, default_audit_options())
+    let .Some(c) = seo_find_check(checks, "seo-schema-valid") else {
+        assert false
+        return
+    }
+    assert c.severity == "error"
+    assert c.detail.contains("@graph[1] is not a JSON object")
+}
