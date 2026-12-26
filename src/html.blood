@@ -1098,8 +1098,7 @@ priv fn check_breadcrumb_attr_val(attr_name: [u8], val: [u8], mut scratch: std.b
 
 // Single-pass AVX2 fused '<' finder + clean-text/entity/word-count scanner.
 // Precondition: start < n, hb[start] != '<', !is_ws(hb[start]).
-// Returns end (offset of '<' or n), te (end trimmed of single trailing space if CLEAN),
-// status (SCAN_CLEAN / SCAN_DIRTY_WS / SCAN_AMP), pos (relative to start), and spaces.
+// Handles the final '<' block inside AVX2 via before_mask (zero scalar tail on 99.9% of nodes).
 @inline(never)
 @overflow(wrap)
 priv fn scan_text_to_lt_simd(hb: [u8], start: u64, n: u64) -> CleanScanResult {
@@ -1114,6 +1113,30 @@ priv fn scan_text_to_lt_simd(hb: [u8], start: u64, n: u64) -> CleanScanResult {
         let v = std.simd.u8x32.load_slice(hb, i)
         let lt_mask = std.simd.boolx32.bitmask(v == v_lt)
         if lt_mask != 0u32 {
+            let off = std.u32.trailing_zeros(lt_mask)
+            let before_mask = (1u32 << off) - 1u32
+            let amp_mask = std.simd.boolx32.bitmask(v == v_amp) & before_mask
+            let sp_mask = std.simd.boolx32.bitmask(v == v_sp) & before_mask
+            let ctrl_mask = std.simd.boolx32.bitmask(v < v_sp) & before_mask
+            let end_pos = i + off.to_u64()
+            if amp_mask == 0u32
+                && ctrl_mask == 0u32
+                && (sp_mask & (sp_mask << 1u32)) == 0u32
+                && !(prev_space && (sp_mask & 1u32) != 0u32)
+            {
+                let total_sp = spaces + std.u32.popcount(sp_mask).to_u64()
+                let ends_sp = off > 0u32 && ((sp_mask >> (off - 1u32)) & 1u32) != 0u32
+                if ends_sp {
+                    return CleanScanResult { status: SCAN_CLEAN, end: end_pos, te: end_pos - 1, pos: end_pos - start, spaces: total_sp - 1 }
+                } else {
+                    return CleanScanResult { status: SCAN_CLEAN, end: end_pos, te: end_pos, pos: end_pos - start, spaces: total_sp }
+                }
+            }
+            if amp_mask != 0u32 {
+                let amp_rel = (i - start) + std.u32.trailing_zeros(amp_mask).to_u64()
+                return CleanScanResult { status: SCAN_AMP, end: end_pos, te: end_pos, pos: amp_rel, spaces: spaces }
+            }
+            // ctrl_mask != 0 or double space inside this final <32B block: fall through to scalar tail
             break
         }
         let amp_mask = std.simd.boolx32.bitmask(v == v_amp)
@@ -1614,15 +1637,28 @@ priv fn skip_tag_to_gt(hb: [u8], start: u64, n: u64) -> u64 {
     if start < n && hb[start] == 62 {
         return start + 1
     }
-    // Fast path: find first '>' via SIMD, then verify quote parity in hb[start..gt].
-    // If zero '\'' and an even number of '"', gt is guaranteed outside quotes!
+    let v_dq = std.simd.u8x32.splat(34u8)
+    let v_sq = std.simd.u8x32.splat(39u8)
+    // Ultra-fast 1-load AVX2 path for tags with <= 31 bytes of attributes (90%+ of HTML tags!)
+    if start + 32u64 <= n {
+        let v = std.simd.u8x32.load_slice(hb, start)
+        let gt_mask = std.simd.boolx32.bitmask(v == std.simd.u8x32.splat(62u8))
+        if gt_mask != 0u32 {
+            let off = std.u32.trailing_zeros(gt_mask)
+            let before_mask = (1u32 << off) - 1u32
+            let sq_mask = std.simd.boolx32.bitmask(v == v_sq) & before_mask
+            let dq_mask = std.simd.boolx32.bitmask(v == v_dq) & before_mask
+            if sq_mask == 0u32 && (std.u32.popcount(dq_mask) & 1u32) == 0u32 {
+                return start + off.to_u64() + 1u64
+            }
+        }
+    }
+    // Fast multi-block path: find first '>' via SIMD, then verify quote parity in hb[start..gt].
     let gt = std.bytes.find_byte(hb, start, n, 62)
     if gt < n {
         let dq: u32 = 0
         let has_sq = false
         let p = start
-        let v_dq = std.simd.u8x32.splat(34u8)
-        let v_sq = std.simd.u8x32.splat(39u8)
         while p + 32u64 <= gt {
             let v = std.simd.u8x32.load_slice(hb, p)
             let sq_mask = std.simd.boolx32.bitmask(v == v_sq)
@@ -2692,13 +2728,24 @@ priv fn parse_document_core(
                                 if !skip_img_vec {
                                     images.push(ImageInfo { src: "", alt: "", has_alt: false })
                                 }
-                            } else if span_is_non_blank(html, hb, ta.a1, mut tag_scratch) {
-                                img_non_empty_alt += 1
-                                if !skip_img_vec {
-                                    images.push(ImageInfo { src: "", alt: "x", has_alt: true })
+                            } else {
+                                let non_blank = if ta.a1.start < ta.a1.end
+                                    && hb[ta.a1.start] > 32
+                                    && hb[ta.a1.start] < 128
+                                    && hb[ta.a1.start] != 38
+                                {
+                                    true
+                                } else {
+                                    span_is_non_blank(html, hb, ta.a1, mut tag_scratch)
                                 }
-                            } else if !skip_img_vec {
-                                images.push(ImageInfo { src: "", alt: "", has_alt: true })
+                                if non_blank {
+                                    img_non_empty_alt += 1
+                                    if !skip_img_vec {
+                                        images.push(ImageInfo { src: "", alt: "x", has_alt: true })
+                                    }
+                                } else if !skip_img_vec {
+                                    images.push(ImageInfo { src: "", alt: "", has_alt: true })
+                                }
                             }
                         } else {
                             let alt = if has_a {
@@ -2723,25 +2770,40 @@ priv fn parse_document_core(
                         link_is_card = false
                         link_text_over_32 = false
                         if audit_mode {
-                            let href_b = attr_trimmed_bytes(hb, ta.a0, mut tag_scratch)
-                            let non_nav = is_non_navigational_href_bytes(href_b)
-                            link_is_non_nav = non_nav
-                            if non_nav {
-                                link_href = ""
+                            // Fast path for relative path hrefs starting with '/' (not '//'):
+                            // guaranteed navigational and internal without calling attr_trimmed_bytes or is_external_href_bytes!
+                            if !need_link_hrefs
+                                && ta.a0.start < ta.a0.end
+                                && hb[ta.a0.start] == 47
+                                && (ta.a0.start + 1 >= ta.a0.end || hb[ta.a0.start + 1] != 47)
+                            {
+                                link_is_non_nav = false
                                 link_is_external = false
-                                if summary_only {
+                                link_href = "/"
+                                if summary_only && generic_anchors.len() >= 5 {
                                     link_text_over_32 = true
                                 }
                             } else {
-                                let ext = is_external_href_bytes(href_b, base_host)
-                                link_is_external = ext
-                                if need_link_hrefs && !ext {
-                                    link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
+                                let href_b = attr_trimmed_bytes(hb, ta.a0, mut tag_scratch)
+                                let non_nav = is_non_navigational_href_bytes(href_b)
+                                link_is_non_nav = non_nav
+                                if non_nav {
+                                    link_href = ""
+                                    link_is_external = false
+                                    if summary_only {
+                                        link_text_over_32 = true
+                                    }
                                 } else {
-                                    link_href = "/"
-                                }
-                                if summary_only && generic_anchors.len() >= 5 {
-                                    link_text_over_32 = true
+                                    let ext = is_external_href_bytes(href_b, base_host)
+                                    link_is_external = ext
+                                    if need_link_hrefs && !ext {
+                                        link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
+                                    } else {
+                                        link_href = "/"
+                                    }
+                                    if summary_only && generic_anchors.len() >= 5 {
+                                        link_text_over_32 = true
+                                    }
                                 }
                             }
                             link_rel = ""
