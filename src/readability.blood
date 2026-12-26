@@ -282,16 +282,24 @@ priv fn split_text_sentences(text: str, mut out: Vec<str>) {
     }
 }
 
-priv fn collect_sentences(doc: HtmlDocument) -> Vec<str> {
-    let sentences: Vec<str> = []
+priv fn collect_sentence_groups(doc: HtmlDocument) -> Vec<Vec<str>> {
+    let groups: Vec<Vec<str>> = []
     if !doc.paragraphs.is_empty() {
         for p in doc.paragraphs {
-            split_text_sentences(p, mut sentences)
+            let sents: Vec<str> = []
+            split_text_sentences(p, mut sents)
+            if !sents.is_empty() {
+                groups.push(move sents)
+            }
         }
     } else if !doc.body_text.is_empty() {
-        split_text_sentences(doc.body_text, mut sentences)
+        let sents: Vec<str> = []
+        split_text_sentences(doc.body_text, mut sents)
+        if !sents.is_empty() {
+            groups.push(move sents)
+        }
     }
-    sentences
+    groups
 }
 
 pub fn detect_language(doc: HtmlDocument, opts: AuditOptions) -> str {
@@ -850,8 +858,11 @@ priv fn sentence_is_passive(words: Vec<str>, lang: str) -> bool {
 pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
     let results: Vec<CheckResult> = []
     let lang = detect_language(doc, opts)
-    let sentences = collect_sentences(doc)
-    let total_sentences = sentences.len()
+    let sentence_groups = collect_sentence_groups(doc)
+    let total_sentences: u64 = 0
+    for g in sentence_groups {
+        total_sentences += g.len()
+    }
 
     if total_sentences == 0 {
         results.push(make_check(
@@ -875,51 +886,55 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
     let consecutive_runs: u64 = 0
     let max_consecutive_run: u64 = 1
     let repeated_word = ""
-    let prev_first_word = ""
-    let current_run: u64 = 0
 
-    for s in sentences {
-        let words = extract_words(s)
-        let wc = words.len()
-        if wc == 0 {
-            continue
-        }
-        total_words += wc
-        for w in words {
-            if lang == "es" {
-                total_syllables += count_syllables_es(w)
+    for group in sentence_groups {
+        let prev_first_word = ""
+        let current_run: u64 = 0
+        for s in group {
+            let words = extract_words(s)
+            let wc = words.len()
+            if wc == 0 {
+                continue
+            }
+            total_words += wc
+            for w in words {
+                if lang == "es" {
+                    total_syllables += count_syllables_es(w)
+                } else {
+                    total_syllables += count_syllables_en(w)
+                }
+            }
+            // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
+            if wc < 5 {
+                prev_first_word = ""
+                current_run = 0
+                continue
+            }
+            prose_sentences += 1
+            if wc > 20 {
+                long_sentences += 1
+            }
+            if sentence_has_transition(words, lang) {
+                transition_sentences += 1
+            }
+            if sentence_is_passive(words, lang) {
+                passive_sentences += 1
+            }
+
+            let first = words[0].clone()
+            if first == prev_first_word {
+                current_run += 1
+                if current_run == 3 {
+                    consecutive_runs += 1
+                    repeated_word = first.clone()
+                }
+                if current_run > max_consecutive_run {
+                    max_consecutive_run = current_run
+                }
             } else {
-                total_syllables += count_syllables_en(w)
+                prev_first_word = move first
+                current_run = 1
             }
-        }
-        // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
-        if wc < 5 {
-            continue
-        }
-        prose_sentences += 1
-        if wc > 20 {
-            long_sentences += 1
-        }
-        if sentence_has_transition(words, lang) {
-            transition_sentences += 1
-        }
-        if sentence_is_passive(words, lang) {
-            passive_sentences += 1
-        }
-
-        let first = words[0].clone()
-        if first == prev_first_word {
-            current_run += 1
-            if current_run == 3 {
-                consecutive_runs += 1
-                repeated_word = first.clone()
-            }
-            if current_run > max_consecutive_run {
-                max_consecutive_run = current_run
-            }
-        } else {
-            prev_first_word = move first
-            current_run = 1
         }
     }
 

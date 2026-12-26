@@ -213,3 +213,21 @@ test "split_text_sentences preserves abbreviations, dotted initialisms, decimals
     )
     assert sents2.len() == 2
 }
+
+test "readability-consecutive-sentences resets across paragraph boundaries and skipped fragments" {
+    let html = """
+<html lang="en">
+<body>
+  <h1>Separate Cards</h1>
+  <p>The first card explains morning brewing basics clearly.</p>
+  <p>The second card explains afternoon roasting methods clearly.</p>
+  <p>The third card explains evening storage habits clearly.</p>
+  <p>The first line starts a paragraph. Short note. The next line continues after a short fragment. The third line is still only two in a row.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/cards")
+    let checks = run_readability_checks(doc, default_audit_options())
+    let consec_c = find_readability_check(checks, "readability-consecutive-sentences")
+    assert consec_c is .Some(c) && c.severity == "good"
+}
