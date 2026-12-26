@@ -39,6 +39,9 @@ pub struct RunDiff {
     pub good_delta: i64,
     pub fixed_checks: Vec<str>,
     pub regressed_checks: Vec<str>,
+    pub persistent_checks: Vec<str>,
+    pub flapping_checks: Vec<str>,
+    pub crawl_noise: Vec<str>,
 }
 
 @derive(Copy, std.Json)
@@ -55,6 +58,24 @@ priv struct ChangesRow {
 priv struct CheckRow {
     check_id: str,
     severity: str,
+}
+
+@derive(std.Json)
+priv struct RunCheckRow {
+    run_id: u64,
+    check_id: str,
+    severity: str,
+}
+
+@derive(Copy)
+priv struct CrawlCounts {
+    fetch_errors: u64,
+    page_count: u64,
+}
+
+priv struct HistoryClassification {
+    persistent: Vec<str>,
+    flapping: Vec<str>,
 }
 
 priv fn is_ephemeral_exe_path(exe_path: str) -> bool {
@@ -299,16 +320,12 @@ priv fn db_exists(db_path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(db_path) catch { std.sys.IoError { .. } => false }
 }
 
-pub fn list_history(
+priv fn list_history_no_init(
     db_path: str,
     target_filter: str,
     project_filter: str,
     limit: u64,
-) -> Vec<RunSummary> needs { std.sys.Fs, std.sys.Process } {
-    if !db_exists(db_path) {
-        return []
-    }
-    init_db(db_path)
+) -> Vec<RunSummary> needs { std.sys.Process } {
     let effective_limit: u64 = if limit == 0 { 20 } else { limit }
 
     let sql = std.bytes.Bytes.with_capacity(512)
@@ -343,37 +360,203 @@ pub fn list_history(
     std.json.decode<Vec<RunSummary>>(trimmed) catch { std.json.Bad { .. } => [] }
 }
 
-priv fn fetch_run_by_id(db_path: str, run_id: u64) -> Option<RunSummary> needs { std.sys.Process } {
-    let sql = std.bytes.Bytes.with_capacity(320)
-    sql.push_str("SELECT id, recorded_at, project, command, target, lang, keyphrases, word_count, seo_score, seo_light, readability_score, readability_light, aeo_score, aeo_light, errors, warnings, good, note FROM runs WHERE id = ")
-    sql.push_u64(run_id)
-    sql.push_str(" LIMIT 1;\n")
-    let query = sql.to_str() catch { std.Malformed { .. } => return .None }
-    let .Some(out) = run_sqlite(db_path, query, true) else { return .None }
-    let trimmed = out.trim()
-    if trimmed.is_empty() {
-        return .None
+pub fn list_history(
+    db_path: str,
+    target_filter: str,
+    project_filter: str,
+    limit: u64,
+) -> Vec<RunSummary> needs { std.sys.Fs, std.sys.Process } {
+    if !db_exists(db_path) {
+        return []
     }
-    let rows = std.json.decode<Vec<RunSummary>>(trimmed) catch { std.json.Bad { .. } => return .None }
-    if rows.is_empty() {
-        .None
-    } else {
-        .Some(rows[0].clone())
-    }
+    init_db(db_path)
+    list_history_no_init(db_path, target_filter, project_filter, limit)
 }
 
-priv fn fetch_checks_for_run(db_path: str, run_id: u64) -> Vec<CheckRow> needs { std.sys.Process } {
-    let sql = std.bytes.Bytes.with_capacity(128)
-    sql.push_str("SELECT check_id, severity FROM check_results WHERE run_id = ")
-    sql.push_u64(run_id)
-    sql.push_str(" ORDER BY id ASC;\n")
+priv fn fetch_runs_by_ids(db_path: str, run_a: u64, run_b: u64) -> Vec<RunSummary> needs { std.sys.Process } {
+    let sql = std.bytes.Bytes.with_capacity(384)
+    sql.push_str("SELECT id, recorded_at, project, command, target, lang, keyphrases, word_count, seo_score, seo_light, readability_score, readability_light, aeo_score, aeo_light, errors, warnings, good, note FROM runs WHERE id IN (")
+    sql.push_u64(run_a)
+    sql.push_str(", ")
+    sql.push_u64(run_b)
+    sql.push_str(");\n")
     let query = sql.to_str() catch { std.Malformed { .. } => return [] }
     let .Some(out) = run_sqlite(db_path, query, true) else { return [] }
     let trimmed = out.trim()
     if trimmed.is_empty() {
         return []
     }
-    std.json.decode<Vec<CheckRow>>(trimmed) catch { std.json.Bad { .. } => [] }
+    std.json.decode<Vec<RunSummary>>(trimmed) catch { std.json.Bad { .. } => [] }
+}
+
+priv fn fetch_recent_run_ids_up_to(
+    db_path: str,
+    target: str,
+    project: str,
+    max_run_id: u64,
+    limit: u64,
+) -> Vec<u64> needs { std.sys.Process } {
+    let sql = std.bytes.Bytes.with_capacity(256)
+    sql.push_str("SELECT id FROM runs WHERE target = ")
+    sql.push_str(sql_quote(target))
+    if !project.trim().is_empty() {
+        sql.push_str(" AND project = ")
+        sql.push_str(sql_quote(project.trim()))
+    }
+    sql.push_str(" AND id <= ")
+    sql.push_u64(max_run_id)
+    sql.push_str(" ORDER BY id DESC LIMIT ")
+    sql.push_u64(limit)
+    sql.push_str(";\n")
+    let query = sql.to_str() catch { std.Malformed { .. } => return [] }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return [] }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    let rows = std.json.decode<Vec<IdRow>>(trimmed) catch { std.json.Bad { .. } => return [] }
+    let ids: Vec<u64> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        ids.push(rows[i].id)
+    }
+    ids
+}
+
+priv fn fetch_checks_for_runs(db_path: str, run_ids: Vec<u64>) -> Vec<RunCheckRow> needs { std.sys.Process } {
+    if run_ids.is_empty() {
+        return []
+    }
+    let sql = std.bytes.Bytes.with_capacity(160)
+    sql.push_str("SELECT run_id, check_id, severity FROM check_results WHERE run_id IN (")
+    for i in 0..run_ids.len() {
+        if i > 0 {
+            sql.push_str(", ")
+        }
+        sql.push_u64(run_ids[i])
+    }
+    sql.push_str(") ORDER BY run_id DESC, id ASC;\n")
+    let query = sql.to_str() catch { std.Malformed { .. } => return [] }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return [] }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    std.json.decode<Vec<RunCheckRow>>(trimmed) catch { std.json.Bad { .. } => [] }
+}
+
+priv fn index_of_u64(xs: Vec<u64>, target: u64) -> Option<u64> {
+    let n = xs.len()
+    for i in 0..n {
+        if xs[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn split_page_prefix(check_id: str) -> Option<str> {
+    let last_colon = check_id.len()
+    for i in 0..check_id.len() {
+        if check_id.byte(i) == 58 {
+            last_colon = i
+        }
+    }
+    if last_colon >= check_id.len() || last_colon == 0 || last_colon + 1 >= check_id.len() {
+        return .None
+    }
+    let suffix = check_id[(last_colon + 1)..check_id.len()].clone()
+    if suffix.contains("/") {
+        return .None
+    }
+    .Some(check_id[0..last_colon].clone())
+}
+
+priv fn count_fetch_errors_and_pages(rows: Vec<CheckRow>) -> CrawlCounts {
+    let fetch_errors: u64 = 0
+    let pages: Set<str> = Set.new()
+    for i in 0..rows.len() {
+        let cid = rows[i].check_id
+        if cid.ends_with(":fetch-error") {
+            fetch_errors += 1
+        } else if split_page_prefix(cid) is .Some(prefix) {
+            let _ = pages.insert(move prefix)
+        }
+    }
+    CrawlCounts {
+        fetch_errors: fetch_errors,
+        page_count: pages.len(),
+    }
+}
+
+priv fn detect_crawl_noise(
+    from_run: RunSummary,
+    to_run: RunSummary,
+    from_checks: Vec<CheckRow>,
+    to_checks: Vec<CheckRow>,
+) -> Vec<str> {
+    let noise: Vec<str> = []
+    if from_run.command != "site" && to_run.command != "site" {
+        return noise
+    }
+    let from_counts = count_fetch_errors_and_pages(from_checks)
+    let to_counts = count_fetch_errors_and_pages(to_checks)
+    if to_counts.fetch_errors > 0 {
+        noise.push("${to_counts.fetch_errors} page(s) failed to fetch in latest run (transient network/timeout noise)")
+    }
+    if from_counts.fetch_errors > 0 {
+        noise.push("${from_counts.fetch_errors} page(s) failed to fetch in previous run (baseline may be incomplete)")
+    }
+    if from_counts.page_count != to_counts.page_count {
+        noise.push("crawled page count changed (${from_counts.page_count} -> ${to_counts.page_count})")
+    }
+    noise
+}
+
+priv fn classify_history_checks(recent_maps: Vec<Map<str, u64>>) -> HistoryClassification {
+    let persistent: Vec<str> = []
+    let flapping: Vec<str> = []
+    let num_runs = recent_maps.len()
+    if num_runs < 2 {
+        return HistoryClassification { persistent: persistent, flapping: flapping }
+    }
+    let latest = recent_maps[0]
+    let keys = latest.keys_view()
+    for i in 0..keys.len() {
+        let cid = keys[i]
+        let latest_rank = latest.lookup(cid) ?? 0
+        if latest_rank == 0 {
+            continue
+        }
+        let streak: u64 = 1
+        let streak_broken = false
+        let transitions: u64 = 0
+        let prev_failed = true
+        for r in 1..num_runs {
+            let failed = (recent_maps[r].lookup(cid) ?? 0) > 0
+            if !streak_broken {
+                if failed {
+                    streak += 1
+                } else {
+                    streak_broken = true
+                }
+            }
+            if failed != prev_failed {
+                transitions += 1
+            }
+            prev_failed = failed
+        }
+        if transitions >= 2 {
+            flapping.push(cid.clone())
+        } else if streak >= 2 {
+            persistent.push("$cid ($streak runs)")
+        }
+    }
+    persistent.sort()
+    flapping.sort()
+    HistoryClassification {
+        persistent: persistent,
+        flapping: flapping,
+    }
 }
 
 priv fn severity_rank(severity: str) -> u64 {
@@ -409,6 +592,7 @@ priv fn compute_diff(
     to_run: RunSummary,
     from_checks: Vec<CheckRow>,
     to_checks: Vec<CheckRow>,
+    recent_maps: Vec<Map<str, u64>>,
 ) -> RunDiff {
     let from_map = build_severity_map(from_checks)
     let to_map = build_severity_map(to_checks)
@@ -445,6 +629,9 @@ priv fn compute_diff(
     fixed.sort()
     regressed.sort()
 
+    let hist = classify_history_checks(recent_maps)
+    let crawl_noise = detect_crawl_noise(from_run, to_run, from_checks, to_checks)
+
     RunDiff {
         target: to_run.target.clone(),
         from_run_id: from_run.id,
@@ -461,19 +648,90 @@ priv fn compute_diff(
         good_delta: to_run.good.to_i64() - from_run.good.to_i64(),
         fixed_checks: fixed,
         regressed_checks: regressed,
+        persistent_checks: hist.persistent,
+        flapping_checks: hist.flapping,
+        crawl_noise: crawl_noise,
     }
+}
+
+priv fn compute_diff_from_db_runs(
+    db_path: str,
+    from_run: RunSummary,
+    to_run: RunSummary,
+    recent_ids: Vec<u64>,
+) -> RunDiff needs { std.sys.Process } {
+    let query_ids: Vec<u64> = []
+    for i in 0..recent_ids.len() {
+        let id = recent_ids[i]
+        if index_of_u64(query_ids, id).is_none() {
+            query_ids.push(id)
+        }
+    }
+    if index_of_u64(query_ids, from_run.id).is_none() {
+        query_ids.push(from_run.id)
+    }
+    if index_of_u64(query_ids, to_run.id).is_none() {
+        query_ids.push(to_run.id)
+    }
+
+    let all_rows = fetch_checks_for_runs(db_path, query_ids)
+    let buckets: Vec<Vec<CheckRow>> = Vec.with_capacity(query_ids.len())
+    for _ in 0..query_ids.len() {
+        buckets.push([])
+    }
+    for i in 0..all_rows.len() {
+        let row = all_rows[i]
+        if index_of_u64(query_ids, row.run_id) is .Some(bidx) {
+            buckets[bidx].push(CheckRow {
+                check_id: row.check_id.clone(),
+                severity: row.severity.clone(),
+            })
+        }
+    }
+
+    let from_checks: Vec<CheckRow> = if index_of_u64(query_ids, from_run.id) is .Some(fidx) {
+        buckets[fidx].clone()
+    } else {
+        []
+    }
+    let to_checks: Vec<CheckRow> = if index_of_u64(query_ids, to_run.id) is .Some(tidx) {
+        buckets[tidx].clone()
+    } else {
+        []
+    }
+
+    let recent_maps: Vec<Map<str, u64>> = Vec.with_capacity(recent_ids.len())
+    for i in 0..recent_ids.len() {
+        if index_of_u64(query_ids, recent_ids[i]) is .Some(ridx) {
+            recent_maps.push(build_severity_map(buckets[ridx]))
+        }
+    }
+
+    compute_diff(from_run, to_run, from_checks, to_checks, recent_maps)
 }
 
 pub fn diff_runs(db_path: str, run_a: u64, run_b: u64) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {
     if !db_exists(db_path) {
         return .None
     }
-    init_db(db_path)
-    let .Some(from_run) = fetch_run_by_id(db_path, run_a) else { return .None }
-    let .Some(to_run) = fetch_run_by_id(db_path, run_b) else { return .None }
-    let from_checks = fetch_checks_for_run(db_path, run_a)
-    let to_checks = fetch_checks_for_run(db_path, run_b)
-    .Some(compute_diff(from_run, to_run, from_checks, to_checks))
+    let fetched = fetch_runs_by_ids(db_path, run_a, run_b)
+    let from_opt: Option<RunSummary> = .None
+    let to_opt: Option<RunSummary> = .None
+    for i in 0..fetched.len() {
+        if fetched[i].id == run_a {
+            from_opt = .Some(fetched[i].clone())
+        }
+        if fetched[i].id == run_b {
+            to_opt = .Some(fetched[i].clone())
+        }
+    }
+    let .Some(from_run) = from_opt else { return .None }
+    let .Some(to_run) = to_opt else { return .None }
+    let recent_ids = fetch_recent_run_ids_up_to(db_path, to_run.target, to_run.project, to_run.id, 5)
+    if recent_ids.is_empty() {
+        recent_ids = [to_run.id, from_run.id]
+    }
+    .Some(compute_diff_from_db_runs(db_path, from_run, to_run, recent_ids))
 }
 
 pub fn diff_latest_for_target_in_project(
@@ -484,16 +742,17 @@ pub fn diff_latest_for_target_in_project(
     if !db_exists(db_path) {
         return .None
     }
-    init_db(db_path)
-    let runs = list_history(db_path, target, project, 2)
+    let runs = list_history_no_init(db_path, target, project, 5)
     if runs.len() < 2 {
         return .None
     }
     let to_run = runs[0].clone()
     let from_run = runs[1].clone()
-    let from_checks = fetch_checks_for_run(db_path, from_run.id)
-    let to_checks = fetch_checks_for_run(db_path, to_run.id)
-    .Some(compute_diff(from_run, to_run, from_checks, to_checks))
+    let recent_ids: Vec<u64> = Vec.with_capacity(runs.len())
+    for i in 0..runs.len() {
+        recent_ids.push(runs[i].id)
+    }
+    .Some(compute_diff_from_db_runs(db_path, from_run, to_run, recent_ids))
 }
 
 pub fn diff_latest_for_target(db_path: str, target: str) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {

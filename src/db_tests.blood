@@ -192,3 +192,123 @@ test "set_run_note updates specific run and latest run when id is 0" {
         assert rows[1].note == "updated run 1"
     }
 }
+
+test "diff classifies persistent and flapping checks across last 5 runs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-persist-flap-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "vrakhir.db")
+        let target = "https://example.com/docs"
+
+        // Run 1: persistent-3 fails, flapping-a fails, persistent-2 passes, newly-regressed passes
+        let c1: Vec<CheckResult> = [
+            make_check("seo-canonical", Category.Technical, Severity.Error, "Missing canonical", "None", "Add canonical"),
+            make_check("seo-og-image", Category.Technical, Severity.Warning, "OG image issue", "Broken", "Fix OG"),
+            make_check("seo-meta-desc", Category.Content, Severity.Good, "Meta ok", "140 chars", ""),
+            make_check("aeo-faq", Category.Aeo, Severity.Good, "FAQ ok", "Present", ""),
+        ]
+        let id1 = save_run(db_path, "acme", "check", "", "run 1", sample_report(target, 70, 80, 75, 1, 1, 2, c1))
+
+        // Run 2: seo-canonical still fails, seo-og-image passes, seo-meta-desc starts failing, aeo-faq passes
+        let c2: Vec<CheckResult> = [
+            make_check("seo-canonical", Category.Technical, Severity.Error, "Missing canonical", "None", "Add canonical"),
+            make_check("seo-og-image", Category.Technical, Severity.Good, "OG image ok", "200", ""),
+            make_check("seo-meta-desc", Category.Content, Severity.Warning, "Short meta", "40 chars", "Expand"),
+            make_check("aeo-faq", Category.Aeo, Severity.Good, "FAQ ok", "Present", ""),
+        ]
+        let id2 = save_run(db_path, "acme", "check", "", "run 2", sample_report(target, 70, 80, 75, 1, 1, 2, c2))
+
+        // Run 3: seo-canonical fails (3 consecutive runs -> persistent),
+        //        seo-meta-desc fails (2 consecutive runs -> persistent),
+        //        seo-og-image fails again (fail -> pass -> fail -> flapping),
+        //        aeo-faq newly fails (pass -> pass -> fail -> regressed only, neither persistent nor flapping)
+        let c3: Vec<CheckResult> = [
+            make_check("seo-canonical", Category.Technical, Severity.Error, "Missing canonical", "None", "Add canonical"),
+            make_check("seo-og-image", Category.Technical, Severity.Warning, "OG image issue", "Broken", "Fix OG"),
+            make_check("seo-meta-desc", Category.Content, Severity.Warning, "Short meta", "40 chars", "Expand"),
+            make_check("aeo-faq", Category.Aeo, Severity.Error, "FAQ missing", "None", "Add FAQ"),
+        ]
+        let id3 = save_run(db_path, "acme", "check", "", "run 3", sample_report(target, 55, 80, 60, 2, 2, 0, c3))
+        assert id1 == 1
+        assert id2 == 2
+        assert id3 == 3
+
+        let .Some(diff) = diff_latest_for_target_in_project(db_path, target, "acme") else {
+            assert false
+            return
+        }
+        assert diff.persistent_checks.len() == 2
+        assert diff.persistent_checks[0] == "seo-canonical (3 runs)"
+        assert diff.persistent_checks[1] == "seo-meta-desc (2 runs)"
+        assert diff.flapping_checks.len() == 1
+        assert diff.flapping_checks[0] == "seo-og-image"
+        assert diff.regressed_checks.len() == 2
+        assert diff.regressed_checks[0] == "aeo-faq"
+        assert diff.regressed_checks[1] == "seo-og-image"
+        assert diff.crawl_noise.is_empty()
+
+        // Explicit diff_runs(id2, id3) produces the same history classification
+        let .Some(explicit) = diff_runs(db_path, id2, id3) else {
+            assert false
+            return
+        }
+        assert explicit.persistent_checks.len() == 2
+        assert explicit.persistent_checks[0] == "seo-canonical (3 runs)"
+        assert explicit.flapping_checks.len() == 1
+        assert explicit.flapping_checks[0] == "seo-og-image"
+    }
+}
+
+test "diff detects site crawl noise from fetch errors and crawled page count changes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-noise-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "vrakhir.db")
+        let target = "https://example.com"
+
+        // Run 1: 3 pages crawled cleanly
+        let c1: Vec<CheckResult> = [
+            make_check("https://example.com/:seo-title-length", Category.Technical, Severity.Good, "Title ok", "50 chars", ""),
+            make_check("https://example.com/about:seo-title-length", Category.Technical, Severity.Good, "Title ok", "48 chars", ""),
+            make_check("https://example.com/blog:seo-title-length", Category.Technical, Severity.Good, "Title ok", "52 chars", ""),
+            make_check("site-broken-links", Category.Links, Severity.Good, "No broken links", "Ok", ""),
+        ]
+        let id1 = save_run(db_path, "acme", "site", "", "clean crawl", sample_report(target, 92, 85, 88, 0, 0, 4, c1))
+
+        // Run 2: same 3 pages, 0 fetch errors -> no crawl noise
+        let id2 = save_run(db_path, "acme", "site", "", "clean crawl 2", sample_report(target, 92, 85, 88, 0, 0, 4, c1))
+        let .Some(clean_diff) = diff_runs(db_path, id1, id2) else {
+            assert false
+            return
+        }
+        assert clean_diff.crawl_noise.is_empty()
+
+        // Run 3: 2 pages failed with :fetch-error, only 1 page audited -> crawl noise reported
+        let c3: Vec<CheckResult> = [
+            make_check("https://example.com/:seo-title-length", Category.Technical, Severity.Good, "Title ok", "50 chars", ""),
+            make_check("https://example.com/about:fetch-error", Category.Technical, Severity.Error, "Failed to fetch page", "timeout", "Retry"),
+            make_check("https://example.com/blog:fetch-error", Category.Technical, Severity.Error, "Failed to fetch page", "timeout", "Retry"),
+            make_check("site-broken-links", Category.Links, Severity.Good, "No broken links", "Ok", ""),
+        ]
+        let id3 = save_run(db_path, "acme", "site", "", "noisy crawl", sample_report(target, 60, 85, 88, 2, 0, 2, c3))
+        assert id3 == 3
+
+        let .Some(noisy_diff) = diff_latest_for_target_in_project(db_path, target, "acme") else {
+            assert false
+            return
+        }
+        assert noisy_diff.crawl_noise.len() == 2
+        assert noisy_diff.crawl_noise[0] == "2 page(s) failed to fetch in latest run (transient network/timeout noise)"
+        assert noisy_diff.crawl_noise[1] == "crawled page count changed (3 -> 1)"
+    }
+}

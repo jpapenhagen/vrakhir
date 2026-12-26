@@ -174,11 +174,17 @@ test "cli_format_compact_json_markdown_and_diff" {
         good_delta: 3,
         fixed_checks: ["seo-h1-single", "seo-meta-description"],
         regressed_checks: [],
+        persistent_checks: [],
+        flapping_checks: [],
+        crawl_noise: [],
     }
     let with_diff = format_report_with_diff(report, "compact", false, 2, .Some(diff))
     assert(with_diff.contains("run:#2"))
     assert(with_diff.contains("delta (run #1 -> #2): SEO +25"))
     assert(with_diff.contains("fixed: seo-h1-single, seo-meta-description"))
+    assert(!with_diff.contains("persistent:"))
+    assert(!with_diff.contains("flapping:"))
+    assert(!with_diff.contains("crawl noise:"))
 }
 
 test "cli_fetch_helpers_and_sitemap_extraction" {
@@ -316,6 +322,9 @@ test "cli_compact_diff_caps_large_fixed_and_regressed_lists" {
         good_delta: 2,
         fixed_checks: move many_fixed,
         regressed_checks: move many_regressed,
+        persistent_checks: [],
+        flapping_checks: [],
+        crawl_noise: [],
     }
     let compact = format_diff(diff, "compact")
     assert(compact.contains("check-fixed-9, ... (+4 more)"))
@@ -588,4 +597,199 @@ test "cli_site_no_link_check_and_parallel_batch_parsers" {
         return
     }
     assert(m1.num_redirects == 1)
+}
+
+test "cli_format_diff_renders_persistent_flapping_and_crawl_noise_in_all_formats" {
+    let diff = RunDiff {
+        target: "https://example.com",
+        from_run_id: 4,
+        to_run_id: 5,
+        from_recorded_at: "2026-01-04T00:00:00Z",
+        to_recorded_at: "2026-01-05T00:00:00Z",
+        from_note: "",
+        to_note: "",
+        seo_delta: -5,
+        readability_delta: 0,
+        aeo_delta: 0,
+        errors_delta: 1,
+        warnings_delta: 0,
+        good_delta: -1,
+        fixed_checks: [],
+        regressed_checks: ["seo-og-image"],
+        persistent_checks: ["seo-canonical (3 runs)"],
+        flapping_checks: ["seo-og-image"],
+        crawl_noise: ["2 page(s) failed to fetch in latest run (transient network/timeout noise)", "crawled page count changed (28 -> 26)"],
+    }
+
+    let compact = format_diff(diff, "compact")
+    assert(compact.contains("  persistent: seo-canonical (3 runs)"))
+    assert(compact.contains("  flapping: seo-og-image"))
+    assert(compact.contains("  crawl noise: 2 page(s) failed to fetch in latest run (transient network/timeout noise); crawled page count changed (28 -> 26)"))
+
+    let md = format_diff(diff, "markdown")
+    assert(md.contains("- **Persistent checks:** `seo-canonical (3 runs)`"))
+    assert(md.contains("- **Flapping checks:** `seo-og-image`"))
+    assert(md.contains("- **Crawl noise:** 2 page(s) failed to fetch in latest run (transient network/timeout noise); crawled page count changed (28 -&gt; 26)"))
+
+    let json_out = format_diff(diff, "json")
+    let decoded = std.json.decode<RunDiff>(json_out)?
+    assert(decoded.persistent_checks.len() == 1 && decoded.persistent_checks[0] == "seo-canonical (3 runs)")
+    assert(decoded.flapping_checks.len() == 1 && decoded.flapping_checks[0] == "seo-og-image")
+    assert(decoded.crawl_noise.len() == 2)
+}
+
+test "cli_fail_on_regression_flag_parsing_help_and_logic" {
+    let check_cmd = parse_cli_args(["check", "page.html", "--fail-on-regression"])?
+    match check_cmd {
+        CliCommand.Check(cfg) => assert(cfg.fail_on_regression),
+        _ => assert(false),
+    }
+    let site_cmd = parse_cli_args(["site", "./dist", "--fail-on-regression"])?
+    match site_cmd {
+        CliCommand.Site(cfg) => assert(cfg.fail_on_regression),
+        _ => assert(false),
+    }
+    assert(help_text().contains("--fail-on-regression"))
+    assert(subcommand_help_text("check").contains("--fail-on-regression"))
+    assert(subcommand_help_text("site").contains("--fail-on-regression"))
+
+    let clean_diff = RunDiff {
+        target: "page.html",
+        from_run_id: 1,
+        to_run_id: 2,
+        from_recorded_at: "2026-01-01T00:00:00Z",
+        to_recorded_at: "2026-01-02T00:00:00Z",
+        from_note: "",
+        to_note: "",
+        seo_delta: 0,
+        readability_delta: 5,
+        aeo_delta: 0,
+        errors_delta: 0,
+        warnings_delta: 0,
+        good_delta: 0,
+        fixed_checks: [],
+        regressed_checks: [],
+        persistent_checks: [],
+        flapping_checks: [],
+        crawl_noise: [],
+    }
+    assert(!should_fail_regression(.None, true))
+    assert(!should_fail_regression(.Some(clean_diff.clone()), true))
+    assert(!should_fail_regression(.Some(clean_diff.clone()), false))
+
+    let reg_check_diff = RunDiff {
+        target: "page.html",
+        from_run_id: 1,
+        to_run_id: 2,
+        from_recorded_at: "2026-01-01T00:00:00Z",
+        to_recorded_at: "2026-01-02T00:00:00Z",
+        from_note: "",
+        to_note: "",
+        seo_delta: 0,
+        readability_delta: 0,
+        aeo_delta: 0,
+        errors_delta: 1,
+        warnings_delta: 0,
+        good_delta: 0,
+        fixed_checks: [],
+        regressed_checks: ["seo-title-length"],
+        persistent_checks: [],
+        flapping_checks: [],
+        crawl_noise: [],
+    }
+    assert(should_fail_regression(.Some(reg_check_diff), true))
+
+    let score_drop_diff = RunDiff {
+        target: "page.html",
+        from_run_id: 1,
+        to_run_id: 2,
+        from_recorded_at: "2026-01-01T00:00:00Z",
+        to_recorded_at: "2026-01-02T00:00:00Z",
+        from_note: "",
+        to_note: "",
+        seo_delta: 0,
+        readability_delta: 0,
+        aeo_delta: -3,
+        errors_delta: 0,
+        warnings_delta: 0,
+        good_delta: 0,
+        fixed_checks: [],
+        regressed_checks: [],
+        persistent_checks: [],
+        flapping_checks: [],
+        crawl_noise: [],
+    }
+    assert(should_fail_regression(.Some(score_drop_diff), true))
+}
+
+test "cli_end_to_end_fail_on_regression_and_no_save_zero_db_overhead" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-reg-")?
+        defer { tmp.close() catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("failed to clean temp dir") } }
+        let dir = tmp.path()
+        let flavor = std.path.host_flavor()
+        let db_path = std.path.join_in(flavor, dir, "vrakhir.db")
+        let nosave_db = std.path.join_in(flavor, dir, "should-not-exist.db")
+        let page_path = std.path.join_in(flavor, dir, "index.html")
+
+        std.sys.write_text(page_path, sample_good_html())?
+
+        // --no-save never touches SQLite even with --fail-on-regression
+        let nosave_code = run_cli([
+            "check",
+            page_path.clone(),
+            "--db",
+            nosave_db.clone(),
+            "--no-save",
+            "--fail-on-regression",
+        ])
+        assert(nosave_code == 0)
+        assert(!(std.sys.Fs.exists(nosave_db)?))
+
+        // First saved run has no previous run -> exit 0
+        let code1 = run_cli([
+            "check",
+            page_path.clone(),
+            "--db",
+            db_path.clone(),
+            "--project",
+            "ci",
+            "--fail-on-regression",
+        ])
+        assert(code1 == 0)
+
+        // Second saved run with same good HTML -> no regression -> exit 0
+        let code2 = run_cli([
+            "check",
+            page_path.clone(),
+            "--db",
+            db_path.clone(),
+            "--project",
+            "ci",
+            "--fail-on-regression",
+        ])
+        assert(code2 == 0)
+
+        // Third saved run with broken HTML -> regressed -> exit 1
+        std.sys.write_text(page_path, sample_broken_html())?
+        let code3 = run_cli([
+            "check",
+            page_path.clone(),
+            "--db",
+            db_path.clone(),
+            "--project",
+            "ci",
+            "--fail-on-regression",
+        ])
+        assert(code3 == 1)
+
+        // Site command: baseline good, then regress -> exit 1
+        std.sys.write_text(page_path, sample_good_html())?
+        let site1 = run_cli(["site", dir.clone(), "--db", db_path.clone(), "--project", "ci", "--fail-on-regression"])
+        assert(site1 == 0)
+
+        std.sys.write_text(page_path, sample_broken_html())?
+        let site2 = run_cli(["site", dir.clone(), "--db", db_path.clone(), "--project", "ci", "--fail-on-regression"])
+        assert(site2 == 1)
+    }
 }

@@ -139,6 +139,15 @@ priv fn push_compact_diff(mut out: str, d: RunDiff) {
     if !d.regressed_checks.is_empty() {
         out.push("  regressed: ${format_capped_list(d.regressed_checks, 10)}\n")
     }
+    if !d.persistent_checks.is_empty() {
+        out.push("  persistent: ${format_capped_list(d.persistent_checks, 10)}\n")
+    }
+    if !d.flapping_checks.is_empty() {
+        out.push("  flapping: ${format_capped_list(d.flapping_checks, 10)}\n")
+    }
+    if !d.crawl_noise.is_empty() {
+        out.push("  crawl noise: ${std.text.join(d.crawl_noise, "; ")}\n")
+    }
     if !d.from_note.is_empty() || !d.to_note.is_empty() {
         out.push("  notes: \"${d.from_note}\" -> \"${d.to_note}\"\n")
     }
@@ -159,6 +168,15 @@ priv fn push_markdown_diff(mut out: str, d: RunDiff) {
     }
     if !d.regressed_checks.is_empty() {
         out.push("- **Regressed checks:** `${std.text.join(d.regressed_checks, "`, `")}`\n")
+    }
+    if !d.persistent_checks.is_empty() {
+        out.push("- **Persistent checks:** `${std.text.join(d.persistent_checks, "`, `")}`\n")
+    }
+    if !d.flapping_checks.is_empty() {
+        out.push("- **Flapping checks:** `${std.text.join(d.flapping_checks, "`, `")}`\n")
+    }
+    if !d.crawl_noise.is_empty() {
+        out.push("- **Crawl noise:** ${md_escape(std.text.join(d.crawl_noise, "; "))}\n")
     }
     if !d.from_note.is_empty() || !d.to_note.is_empty() {
         out.push("- **Previous note:** ${md_escape(d.from_note)}\n")

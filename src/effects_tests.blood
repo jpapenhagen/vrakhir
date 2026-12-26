@@ -319,6 +319,9 @@ test "effects_format_report_json_roundtrip_and_options" {
         good_delta: 1,
         fixed_checks: ["title_length"],
         regressed_checks: ["aeo_faq"],
+        persistent_checks: [],
+        flapping_checks: [],
+        crawl_noise: [],
     }
     let json_with_diff = format_report_json_with_diff(report, 11, .Some(diff.clone()))
     let decoded_with_diff = std.json.decode<AuditJsonOutput>(json_with_diff)?
