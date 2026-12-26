@@ -121,6 +121,23 @@ priv fn pop_chrome_tag(mut stack: Vec<str>, name: str) {
     }
 }
 
+priv fn is_card_child_tag(name: str) -> bool {
+    name == "div"
+        || name == "p"
+        || name == "img"
+        || name == "figure"
+        || name == "article"
+        || name == "section"
+        || name == "header"
+        || name == "footer"
+        || name == "ul"
+        || name == "ol"
+        || name == "li"
+        || name == "table"
+        || name == "dl"
+        || heading_level(name) > 0
+}
+
 priv fn heading_level(name: str) -> u8 {
     if name == "h1" {
         1
@@ -578,12 +595,14 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let heading_buf = ""
     let para_buf = ""
     let link_buf = ""
+    let link_section_buf = ""
 
     let in_head = false
     let in_title = false
     let active_heading_level: u8 = 0
     let in_paragraph = false
     let in_link = false
+    let link_is_card = false
     let link_href = ""
     let link_rel = ""
     let chrome_stack: Vec<str> = []
@@ -649,6 +668,9 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     }
 
                     let in_chrome = !chrome_stack.is_empty()
+                    if in_link && is_card_child_tag(tag.name) {
+                        link_is_card = true
+                    }
 
                     if tag.name == "html" && lang.is_empty() {
                         if get_attr(tag.attrs, "lang") is .Some(l) {
@@ -752,12 +774,14 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     } else if tag.name == "a" {
                         if get_attr(tag.attrs, "href") is .Some(href_val) {
                             in_link = true
+                            link_is_card = false
                             link_href = href_val.trim()
                             link_rel = (get_attr(tag.attrs, "rel") ?? "").trim()
                             link_buf = ""
+                            link_section_buf = ""
                         }
                     } else if tag.name == "p" {
-                        if !in_chrome {
+                        if !in_chrome && !link_is_card {
                             if in_paragraph {
                                 let ptxt = normalize_whitespace(para_buf)
                                 if !ptxt.is_empty() {
@@ -781,7 +805,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     } else {
                         let hlevel = heading_level(tag.name)
                         if hlevel > 0 {
-                            if !in_chrome {
+                            if !in_chrome && !link_is_card {
                                 let sec_words = count_words(section_buf)
                                 if sec_words > 0 {
                                     section_word_counts.push(sec_words)
@@ -795,8 +819,12 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
 
                     if !in_head && !in_chrome && is_block_tag(tag.name) {
                         body_buf.push(" ")
-                        if structured_depth == 0 {
-                            section_buf.push(" ")
+                        if structured_depth == 0 && !link_is_card {
+                            if in_link {
+                                link_section_buf.push(" ")
+                            } else {
+                                section_buf.push(" ")
+                            }
                         }
                     }
                     if tag.self_closing && is_void_element(tag.name) {
@@ -810,6 +838,9 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         structured_depth -= 1
                     }
                     let in_chrome = !chrome_stack.is_empty()
+                    if in_link && is_card_child_tag(tag.name) {
+                        link_is_card = true
+                    }
 
                     if tag.name == "head" {
                         in_head = false
@@ -820,7 +851,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         in_title = false
                         title_buf = ""
                     } else if tag.name == "p" {
-                        if !in_chrome && in_paragraph {
+                        if !in_chrome && !link_is_card && in_paragraph {
                             let ptxt = normalize_whitespace(para_buf)
                             if !ptxt.is_empty() {
                                 paragraphs.push(move ptxt)
@@ -830,6 +861,9 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         }
                     } else if tag.name == "a" {
                         if in_link {
+                            if !link_is_card && !link_section_buf.is_empty() {
+                                section_buf.push(link_section_buf)
+                            }
                             let ltxt = normalize_whitespace(link_buf)
                             let ext = is_external_href(link_href, base_host)
                             links.push(LinkInfo {
@@ -839,9 +873,11 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                                 is_external: ext,
                             })
                             in_link = false
+                            link_is_card = false
                             link_href = ""
                             link_rel = ""
                             link_buf = ""
+                            link_section_buf = ""
                         }
                     } else {
                         let hlevel = heading_level(tag.name)
@@ -857,8 +893,12 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
 
                     if !in_head && !in_chrome && is_block_tag(tag.name) {
                         body_buf.push(" ")
-                        if structured_depth == 0 {
-                            section_buf.push(" ")
+                        if structured_depth == 0 && !link_is_card {
+                            if in_link {
+                                link_section_buf.push(" ")
+                            } else {
+                                section_buf.push(" ")
+                            }
                         }
                     }
                 }
@@ -881,10 +921,14 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         } else if !in_head {
             if chrome_stack.is_empty() {
                 body_buf.push(decoded)
-                if active_heading_level == 0 && structured_depth == 0 {
-                    section_buf.push(decoded)
+                if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
+                    if in_link {
+                        link_section_buf.push(decoded)
+                    } else {
+                        section_buf.push(decoded)
+                    }
                 }
-                if in_paragraph {
+                if in_paragraph && !link_is_card {
                     para_buf.push(decoded)
                 }
             }

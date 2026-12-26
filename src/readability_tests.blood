@@ -259,3 +259,33 @@ test "readability-score uses prose sentences instead of UI card fragments when >
     let score_c = find_readability_check(checks, "readability-score")
     assert score_c is .Some(c) && c.detail.contains("3 sentences") && (c.severity == "error" || c.severity == "warning")
 }
+
+test "clickable card-grid links are excluded from prose readability while editorial inline links stay intact" {
+    let cards = ""
+    for i in 0..30 {
+        cards.push("<a href=\"/item-$i\"><div class=\"card\"><img src=\"/img/$i.jpg\" alt=\"Product $i\"><h3>Product Card $i</h3><p>Compact wireless speaker with twenty hours of battery life and durable aluminum casing in stock today.</p></div></a>")
+    }
+    let html = """
+<html lang="en">
+<body>
+  <h1>Featured Audio Catalog</h1>
+  <p>Browse our curated audio gear below. First, compare battery life across models. Additionally, read our <a href="/buying-guide">audio buying guide</a> before ordering.</p>
+  <h2>Featured Products</h2>
+  <div class="grid">$cards</div>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/catalog")
+    assert doc.links.len() == 31
+    assert doc.images.len() == 30
+    assert count_words(doc.body_text) > 400
+    assert doc.paragraphs.len() == 1
+    assert doc.paragraphs[0].contains("audio buying guide")
+
+    let checks = run_readability_checks(doc, default_audit_options())
+    let sub_c = find_readability_check(checks, "readability-subheading-distribution")
+    assert sub_c is .Some(c) && c.severity == "good"
+
+    let trans_c = find_readability_check(checks, "readability-transition-words")
+    assert trans_c is .Some(c) && c.severity == "good"
+}
