@@ -196,3 +196,21 @@ test "check_sitemap_xml validates urlset, sitemapindex, entry counts, and target
     let broken_checks = check_sitemap_xml("<html>not a sitemap</html>", "")
     assert find_aeo_check(broken_checks, "aeo-sitemap-valid") is .Some(c) && c.severity == "error"
 }
+
+test "check_robots_txt covers extended AI crawlers and exact-root /$ rule" {
+    let robots = """
+User-agent: *
+Allow: /
+
+User-agent: Bytespider
+Disallow: /$
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+"""
+    let checks = check_robots_txt(robots)
+    assert find_aeo_check(checks, "aeo-robots-applebot-extended") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(checks, "aeo-robots-amazonbot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(checks, "aeo-robots-bytespider") is .Some(c) && c.severity == "warning"
+    assert find_aeo_check(checks, "aeo-robots-meta-externalagent") is .Some(c) && c.severity == "warning"
+}

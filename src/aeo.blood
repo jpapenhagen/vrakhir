@@ -286,7 +286,7 @@ priv fn eval_rules_for_root(rules: Vec<RobotsRule>) -> bool {
             // Empty Disallow means allow all; ignore as a blocking rule
             continue
         }
-        if r.path == "/" || r.path == "/*" {
+        if r.path == "/" || r.path == "/*" || r.path == "/$" {
             let plen = r.path.len()
             if plen > best_len || (plen == best_len && r.is_allow) {
                 best_len = plen
@@ -359,6 +359,10 @@ pub fn check_robots_txt(content: str) -> Vec<CheckResult> {
         "PerplexityBot",
         "Google-Extended",
         "CCBot",
+        "Applebot-Extended",
+        "Bytespider",
+        "Meta-ExternalAgent",
+        "Amazonbot",
     ]
     let bot_ids: Vec<str> = [
         "aeo-robots-gptbot",
@@ -367,6 +371,10 @@ pub fn check_robots_txt(content: str) -> Vec<CheckResult> {
         "aeo-robots-perplexitybot",
         "aeo-robots-google-extended",
         "aeo-robots-ccbot",
+        "aeo-robots-applebot-extended",
+        "aeo-robots-bytespider",
+        "aeo-robots-meta-externalagent",
+        "aeo-robots-amazonbot",
     ]
 
     let blocked_count: u64 = 0
