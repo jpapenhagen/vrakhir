@@ -4,6 +4,14 @@ pub struct FetchError {
     pub message: str,
 }
 
+pub struct HttpResponse {
+    pub body: str,
+    pub status_code: u64,
+    pub content_type: str,
+    pub final_url: str,
+    pub num_redirects: u64,
+}
+
 pub fn is_http_url(target: str) -> bool {
     let lower = to_ascii_lower(target.trim())
     lower.starts_with("http://") || lower.starts_with("https://")
@@ -47,19 +55,78 @@ pub fn resolve_site_resource_url(base_url: str, resource_path: str) -> str {
     }
 }
 
-pub fn fetch_url(url: str) -> str needs { std.sys.Process } fails { FetchError } {
+pub fn is_html_content_type(content_type: str) -> bool {
+    let low = to_ascii_lower(content_type.trim())
+    if low.is_empty() {
+        return true
+    }
+    low.contains("text/html") || low.contains("application/xhtml+xml")
+}
+
+pub fn parse_curl_http_output(raw: str, url: str) -> HttpResponse fails { FetchError } {
+    let marker = "\n__VRAKHIR_META__\n"
+    let last_pos = raw.len()
+    let search_pos: u64 = 0
+    while search_pos < raw.len() {
+        let found = raw.find_from(marker, search_pos) catch { NotFound => break }
+        last_pos = found
+        search_pos = found + marker.len()
+    }
+    if last_pos >= raw.len() {
+        fail FetchError { message: "failed to parse HTTP metadata for $url" }
+    }
+    let body = raw[0..last_pos].clone()
+    let meta = raw[(last_pos + marker.len())..raw.len()].clone()
+    let lines = meta.lines()
+    if lines.len() < 4 {
+        fail FetchError { message: "incomplete HTTP metadata for $url" }
+    }
+    let status_code = std.num.parse_u64(lines[0].trim()) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    let content_type = lines[1].trim()
+    let final_url_raw = lines[2].trim()
+    let final_url = if final_url_raw.is_empty() { url.clone() } else { final_url_raw }
+    let num_redirects = std.num.parse_u64(lines[3].trim()) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    if status_code == 0 {
+        fail FetchError { message: "connection error fetching $url" }
+    }
+    if status_code >= 400 {
+        fail FetchError { message: "HTTP $status_code fetching $url" }
+    }
+    HttpResponse {
+        body: move body,
+        status_code: status_code,
+        content_type: move content_type,
+        final_url: move final_url,
+        num_redirects: num_redirects,
+    }
+}
+
+pub fn fetch_http(url: str) -> HttpResponse needs { std.sys.Process } fails { FetchError } {
     let cmd = std.sys.command("curl")
-    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "-sSL")
     std.sys.arg(mut cmd, "--max-time")
     std.sys.arg(mut cmd, "15")
     std.sys.arg(mut cmd, "--max-filesize")
     std.sys.arg(mut cmd, "5242880")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "\n__VRAKHIR_META__\n%{http_code}\n%{content_type}\n%{url_effective}\n%{num_redirects}")
     std.sys.arg(mut cmd, url)
     let out = std.sys.Process.run(cmd) catch {
         std.sys.IoError { .. } => fail FetchError { message: "failed to run curl for $url" },
-        std.sys.Nonzero { .. } => fail FetchError { message: "curl failed fetching $url" },
+        std.sys.Nonzero { .. } => fail FetchError { message: "connection error fetching $url" },
     }
-    out.stdout
+    parse_curl_http_output(out.stdout, url)?
+}
+
+pub fn fetch_url(url: str) -> str needs { std.sys.Process } fails { FetchError } {
+    let resp = fetch_http(url)?
+    resp.body
 }
 
 pub fn probe_http_status(url: str) -> u64 needs { std.sys.Process } {

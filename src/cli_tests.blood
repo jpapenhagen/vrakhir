@@ -364,3 +364,24 @@ test "cli_site_broken_links_dir_detects_missing_targets" {
         assert(!c.detail.contains("/about.html"))
     }
 }
+
+test "cli_parse_curl_http_output_handles_status_redirects_and_content_type" {
+    let ok_raw = "<html><body>Hello</body></html>\n__VRAKHIR_META__\n200\ntext/html; charset=utf-8\nhttps://example.com/final\n1"
+    let resp = parse_curl_http_output(ok_raw, "https://example.com/start")?
+    assert(resp.status_code == 200)
+    assert(resp.body == "<html><body>Hello</body></html>")
+    assert(is_html_content_type(resp.content_type))
+    assert(resp.final_url == "https://example.com/final")
+    assert(resp.num_redirects == 1)
+
+    assert(!is_html_content_type("application/json; charset=utf-8"))
+    assert(!is_html_content_type("text/plain"))
+    assert(is_html_content_type("application/xhtml+xml"))
+
+    let err_raw = "Not Found\n__VRAKHIR_META__\n404\ntext/html\nhttps://example.com/missing\n0"
+    let err_msg = match (try parse_curl_http_output(err_raw, "https://example.com/missing")) {
+        .Ok(_) => "",
+        .Err(e) => e.message,
+    }
+    assert(err_msg.contains("HTTP 404"))
+}
