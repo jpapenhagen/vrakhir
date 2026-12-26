@@ -1419,7 +1419,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     check_label: move rel,
                 })
             }
-            let results = std.tasks.par_map(tasks, { task => audit_site_file_pure(task) })
+            let workers: u64 = if tasks.len() < 8 { tasks.len() } else { 8 }
+            let results = std.tasks.for_n_bounded(tasks.len(), workers, { i => audit_site_file_pure(tasks[i]) })
             for i in 0..results.len() {
                 if !results[i].error.is_empty() {
                     std.sys.Stdio.eprintln(results[i].error)

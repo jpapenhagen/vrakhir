@@ -86,7 +86,7 @@ priv fn push_codepoint(mut out: std.bytes.Bytes, cp: u32) {
 }
 
 priv fn normalize_for_match_into(s: str, mut out: str) {
-    std.text.clear(mut out)
+    out = ""
     let b: [u8] = s
     let n = b.len()
     if n == 0 {
@@ -348,6 +348,7 @@ priv fn is_blank_str(s: str) -> bool {
     true
 }
 
+@overflow(wrap)
 priv fn stem_into_len_view(w: view str, mut stem_buf: str) -> i64 {
     let b: [u8] = w
     let n = b.len()
@@ -357,13 +358,13 @@ priv fn stem_into_len_view(w: view str, mut stem_buf: str) -> i64 {
     if n >= 5 && b[n - 2] == 101 {
         let prev = b[n - 3]
         if prev == 105 {
-            std.text.clear(mut stem_buf)
+            stem_buf = ""
             stem_buf.push(w[0..(n - 3)])
             std.text.push_byte(mut stem_buf, 121)
             return -1
         }
         if prev == 99 {
-            std.text.clear(mut stem_buf)
+            stem_buf = ""
             stem_buf.push(w[0..(n - 3)])
             std.text.push_byte(mut stem_buf, 122)
             return -1
@@ -496,6 +497,7 @@ priv fn earliest_stemmed_word_pos(text_norm: str, cwords: Vec<str>) -> u64 {
     n
 }
 
+@overflow(wrap)
 priv fn count_windowed_sparse_hits(
     hit_pos: Vec<u64>,
     hit_id: Vec<u64>,
@@ -1232,6 +1234,49 @@ priv fn build_term_stem_matcher(keyphrases: Vec<PreparedTerm>, synonyms: Vec<Pre
     }
 }
 
+priv fn decode_non_ascii_word(raw: str, start: u64, mut idx: u64, mut word_buf: str) {
+    let b: [u8] = raw
+    let n = b.len()
+    word_buf = ""
+    for k in start..idx {
+        let c = b[k]
+        std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+    }
+    while idx < n {
+        let c = b[idx]
+        if c < 128 {
+            if c >= 97 && c <= 122 {
+                std.text.push_byte(mut word_buf, c)
+                idx += 1
+            } else if c >= 65 && c <= 90 {
+                std.text.push_byte(mut word_buf, c + 32)
+                idx += 1
+            } else if c >= 48 && c <= 57 {
+                std.text.push_byte(mut word_buf, c)
+                idx += 1
+            } else {
+                idx += 1
+                break
+            }
+        } else {
+            let dec = std.text.decode_char(raw, idx)
+            let fc = fold_codepoint_to_ascii_lower(dec.c)
+            idx += if dec.len > 0 { dec.len } else { 1 }
+            let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
+            if is_word {
+                if fc < 128 {
+                    std.text.push_byte(mut word_buf, fc.to_u8())
+                } else {
+                    std.text.push_scalar(mut word_buf, fc)
+                }
+            } else {
+                break
+            }
+        }
+    }
+}
+
+@overflow(wrap)
 priv fn matcher_hits_any(
     m: TermStemMatcher,
     raw: str,
@@ -1283,7 +1328,7 @@ priv fn matcher_hits_any(
                         let st: view str = if sk < 0 { stem_buf } else { w[0..sk.to_u64()] }
                         find_str_index_view(m.target_stems, st)
                     } else {
-                        std.text.clear(mut word_buf)
+                        word_buf = ""
                         for k in start..i {
                             let c = b[k]
                             std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
@@ -1307,43 +1352,7 @@ priv fn matcher_hits_any(
                 i += 1
             }
         } else {
-            std.text.clear(mut word_buf)
-            for k in start..i {
-                let c = b[k]
-                std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
-            }
-            while i < n {
-                let c = b[i]
-                if c < 128 {
-                    if c >= 97 && c <= 122 {
-                        std.text.push_byte(mut word_buf, c)
-                        i += 1
-                    } else if c >= 65 && c <= 90 {
-                        std.text.push_byte(mut word_buf, c + 32)
-                        i += 1
-                    } else if c >= 48 && c <= 57 {
-                        std.text.push_byte(mut word_buf, c)
-                        i += 1
-                    } else {
-                        i += 1
-                        break
-                    }
-                } else {
-                    let dec = std.text.decode_char(raw, i)
-                    let fc = fold_codepoint_to_ascii_lower(dec.c)
-                    i += if dec.len > 0 { dec.len } else { 1 }
-                    let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
-                    if is_word {
-                        if fc < 128 {
-                            std.text.push_byte(mut word_buf, fc.to_u8())
-                        } else {
-                            std.text.push_scalar(mut word_buf, fc)
-                        }
-                    } else {
-                        break
-                    }
-                }
-            }
+            decode_non_ascii_word(raw, start, mut i, mut word_buf)
             let wlen = word_buf.len()
             if wlen >= m.min_len && wlen <= m.max_len {
                 let c0 = word_buf.byte(0)
@@ -1549,6 +1558,7 @@ priv fn split_norm_words(norm: str) -> Vec<str> {
     out
 }
 
+@overflow(wrap)
 priv fn count_exact_phrase_sparse(
     exact_pos: Vec<u64>,
     exact_id: Vec<u64>,
@@ -1601,6 +1611,224 @@ priv fn build_exact_seq(exact_vocab: Vec<str>, norm: str) -> Vec<u64> {
         }
     }
     out
+}
+
+priv struct BodyKeyphraseScan {
+    hit_pos: Vec<u64>,
+    hit_id: Vec<u64>,
+    exact_pos: Vec<u64>,
+    exact_id: Vec<u64>,
+    seen_target: Vec<bool>,
+    total_norm_words: u64,
+}
+
+priv fn record_body_candidate(
+    w: view str,
+    word_idx: u64,
+    target_stems: Vec<str>,
+    exact_vocab: Vec<str>,
+    mut stem_buf: str,
+    mut hit_pos: Vec<u64>,
+    mut hit_id: Vec<u64>,
+    mut exact_pos: Vec<u64>,
+    mut exact_id: Vec<u64>,
+    mut seen_target: Vec<bool>,
+) {
+    if find_str_index_view(exact_vocab, w) is .Some(eid) {
+        exact_pos.push(word_idx)
+        exact_id.push(eid)
+    }
+    let sk = stem_into_len_view(w, mut stem_buf)
+    let st: view str = if sk < 0 { stem_buf } else { w[0..sk.to_u64()] }
+    if find_str_index_view(target_stems, st) is .Some(sid) {
+        hit_pos.push(word_idx)
+        hit_id.push(sid)
+        seen_target[sid] = true
+    }
+}
+
+@overflow(wrap)
+priv fn scan_body_keyphrase_hits(
+    raw: str,
+    target_stems: Vec<str>,
+    exact_vocab: Vec<str>,
+) -> BodyKeyphraseScan {
+    let hit_pos: Vec<u64> = Vec.with_capacity(64)
+    let hit_id: Vec<u64> = Vec.with_capacity(64)
+    let exact_pos: Vec<u64> = Vec.with_capacity(64)
+    let exact_id: Vec<u64> = Vec.with_capacity(64)
+    let seen_target: Vec<bool> = Vec.filled(target_stems.len(), false)
+    let total_norm_words: u64 = 0
+    if (target_stems.is_empty() && exact_vocab.is_empty()) || raw.is_empty() {
+        return BodyKeyphraseScan {
+            hit_pos: move hit_pos,
+            hit_id: move hit_id,
+            exact_pos: move exact_pos,
+            exact_id: move exact_id,
+            seen_target: move seen_target,
+            total_norm_words: 0,
+        }
+    }
+    let min_len: u64 = 1000000
+    let max_len: u64 = 0
+    let first_lo: u64 = 0
+    let first_hi: u64 = 0
+    let has_non_ascii_target = false
+    for sw in target_stems {
+        let slen = sw.len()
+        if slen > 0 {
+            if slen < min_len {
+                min_len = slen
+            }
+            if slen + 2 > max_len {
+                max_len = slen + 2
+            }
+            let c0 = sw.byte(0)
+            if c0 < 64 {
+                first_lo = first_lo | (1u64 << c0.to_u64())
+            } else if c0 < 128 {
+                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+            } else {
+                has_non_ascii_target = true
+            }
+        }
+    }
+    for ew in exact_vocab {
+        let elen = ew.len()
+        if elen > 0 {
+            if elen < min_len {
+                min_len = elen
+            }
+            if elen > max_len {
+                max_len = elen
+            }
+            let c0 = ew.byte(0)
+            if c0 < 64 {
+                first_lo = first_lo | (1u64 << c0.to_u64())
+            } else if c0 < 128 {
+                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+            } else {
+                has_non_ascii_target = true
+            }
+        }
+    }
+
+    let bb: [u8] = raw
+    let bn = bb.len()
+    let word_buf = ""
+    let stem_buf = ""
+    let bi: u64 = 0
+    while bi < bn {
+        let start = bi
+        let has_upper = false
+        let has_non_ascii = false
+        while bi < bn {
+            let c = bb[bi]
+            if c >= 97 && c <= 122 {
+                bi += 1
+            } else if c >= 65 && c <= 90 {
+                has_upper = true
+                bi += 1
+            } else if c >= 48 && c <= 57 {
+                bi += 1
+            } else if c >= 128 {
+                has_non_ascii = true
+                break
+            } else {
+                break
+            }
+        }
+        if !has_non_ascii {
+            let wlen = bi - start
+            if wlen > 0 {
+                if wlen >= min_len && wlen <= max_len {
+                    let raw_c0 = bb[start]
+                    let c0 = if raw_c0 >= 65 && raw_c0 <= 90 { raw_c0 + 32 } else { raw_c0 }
+                    let c0_ok = if c0 < 64 {
+                        (first_lo & (1u64 << c0.to_u64())) != 0
+                    } else {
+                        (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                    }
+                    if c0_ok {
+                        if !has_upper {
+                            record_body_candidate(
+                                raw[start..bi],
+                                total_norm_words,
+                                target_stems,
+                                exact_vocab,
+                                mut stem_buf,
+                                mut hit_pos,
+                                mut hit_id,
+                                mut exact_pos,
+                                mut exact_id,
+                                mut seen_target,
+                            )
+                        } else {
+                            word_buf = ""
+                            for k in start..bi {
+                                let c = bb[k]
+                                std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+                            }
+                            record_body_candidate(
+                                word_buf,
+                                total_norm_words,
+                                target_stems,
+                                exact_vocab,
+                                mut stem_buf,
+                                mut hit_pos,
+                                mut hit_id,
+                                mut exact_pos,
+                                mut exact_id,
+                                mut seen_target,
+                            )
+                        }
+                    }
+                }
+                total_norm_words += 1
+            }
+            if bi < bn {
+                bi += 1
+            }
+        } else {
+            decode_non_ascii_word(raw, start, mut bi, mut word_buf)
+            let wlen = word_buf.len()
+            if wlen > 0 {
+                if wlen >= min_len && wlen <= max_len {
+                    let c0 = word_buf.byte(0)
+                    let c0_ok = if c0 < 64 {
+                        (first_lo & (1u64 << c0.to_u64())) != 0
+                    } else if c0 < 128 {
+                        (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                    } else {
+                        has_non_ascii_target
+                    }
+                    if c0_ok {
+                        record_body_candidate(
+                            word_buf,
+                            total_norm_words,
+                            target_stems,
+                            exact_vocab,
+                            mut stem_buf,
+                            mut hit_pos,
+                            mut hit_id,
+                            mut exact_pos,
+                            mut exact_id,
+                            mut seen_target,
+                        )
+                    }
+                }
+                total_norm_words += 1
+            }
+        }
+    }
+    BodyKeyphraseScan {
+        hit_pos: move hit_pos,
+        hit_id: move hit_id,
+        exact_pos: move exact_pos,
+        exact_id: move exact_id,
+        seen_target: move seen_target,
+        total_norm_words: total_norm_words,
+    }
 }
 
 priv fn check_content_and_keyphrases(
@@ -1674,202 +1902,13 @@ priv fn check_content_and_keyphrases(
         }
     }
 
-    // Stream doc.body_text ONCE directly on [u8] with first-byte + length pre-filter
-    let hit_pos: Vec<u64> = Vec.with_capacity(64)
-    let hit_id: Vec<u64> = Vec.with_capacity(64)
-    let exact_pos: Vec<u64> = Vec.with_capacity(64)
-    let exact_id: Vec<u64> = Vec.with_capacity(64)
-    let seen_target: Vec<bool> = Vec.filled(target_stems.len(), false)
-    let total_norm_words: u64 = 0
-    if (!target_stems.is_empty() || !exact_vocab.is_empty()) && !doc.body_text.is_empty() {
-        let min_len: u64 = 1000000
-        let max_len: u64 = 0
-        let first_lo: u64 = 0
-        let first_hi: u64 = 0
-        let has_non_ascii_target = false
-        for sw in target_stems {
-            let slen = sw.len()
-            if slen > 0 {
-                if slen < min_len {
-                    min_len = slen
-                }
-                if slen + 2 > max_len {
-                    max_len = slen + 2
-                }
-                let c0 = sw.byte(0)
-                if c0 < 64 {
-                    first_lo = first_lo | (1u64 << c0.to_u64())
-                } else if c0 < 128 {
-                    first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
-                } else {
-                    has_non_ascii_target = true
-                }
-            }
-        }
-        for ew in exact_vocab {
-            let elen = ew.len()
-            if elen > 0 {
-                if elen < min_len {
-                    min_len = elen
-                }
-                if elen > max_len {
-                    max_len = elen
-                }
-                let c0 = ew.byte(0)
-                if c0 < 64 {
-                    first_lo = first_lo | (1u64 << c0.to_u64())
-                } else if c0 < 128 {
-                    first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
-                } else {
-                    has_non_ascii_target = true
-                }
-            }
-        }
-
-        let raw = doc.body_text
-        let bb: [u8] = raw
-        let bn = bb.len()
-        let word_buf = ""
-        let stem_buf = ""
-        let bi: u64 = 0
-        while bi < bn {
-            let start = bi
-            let has_upper = false
-            let has_non_ascii = false
-            while bi < bn {
-                let c = bb[bi]
-                if c >= 97 && c <= 122 {
-                    bi += 1
-                } else if c >= 65 && c <= 90 {
-                    has_upper = true
-                    bi += 1
-                } else if c >= 48 && c <= 57 {
-                    bi += 1
-                } else if c >= 128 {
-                    has_non_ascii = true
-                    break
-                } else {
-                    break
-                }
-            }
-            if !has_non_ascii {
-                let wlen = bi - start
-                if wlen > 0 {
-                    if wlen >= min_len && wlen <= max_len {
-                        let raw_c0 = bb[start]
-                        let c0 = if raw_c0 >= 65 && raw_c0 <= 90 { raw_c0 + 32 } else { raw_c0 }
-                        let c0_ok = if c0 < 64 {
-                            (first_lo & (1u64 << c0.to_u64())) != 0
-                        } else {
-                            (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
-                        }
-                        if c0_ok {
-                            if !has_upper {
-                                let w: view str = raw[start..bi]
-                                if find_str_index_view(exact_vocab, w) is .Some(eid) {
-                                    exact_pos.push(total_norm_words)
-                                    exact_id.push(eid)
-                                }
-                                let sk = stem_into_len_view(w, mut stem_buf)
-                                let st: view str = if sk < 0 { stem_buf } else { w[0..sk.to_u64()] }
-                                if find_str_index_view(target_stems, st) is .Some(sid) {
-                                    hit_pos.push(total_norm_words)
-                                    hit_id.push(sid)
-                                    seen_target[sid] = true
-                                }
-                            } else {
-                                std.text.clear(mut word_buf)
-                                for k in start..bi {
-                                    let c = bb[k]
-                                    std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
-                                }
-                                if find_str_index_view(exact_vocab, word_buf) is .Some(eid) {
-                                    exact_pos.push(total_norm_words)
-                                    exact_id.push(eid)
-                                }
-                                let sk = stem_into_len_view(word_buf, mut stem_buf)
-                                let st: view str = if sk < 0 { stem_buf } else { word_buf[0..sk.to_u64()] }
-                                if find_str_index_view(target_stems, st) is .Some(sid) {
-                                    hit_pos.push(total_norm_words)
-                                    hit_id.push(sid)
-                                    seen_target[sid] = true
-                                }
-                            }
-                        }
-                    }
-                    total_norm_words += 1
-                }
-                if bi < bn {
-                    bi += 1
-                }
-            } else {
-                std.text.clear(mut word_buf)
-                for k in start..bi {
-                    let c = bb[k]
-                    std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
-                }
-                while bi < bn {
-                    let c = bb[bi]
-                    if c < 128 {
-                        if c >= 97 && c <= 122 {
-                            std.text.push_byte(mut word_buf, c)
-                            bi += 1
-                        } else if c >= 65 && c <= 90 {
-                            std.text.push_byte(mut word_buf, c + 32)
-                            bi += 1
-                        } else if c >= 48 && c <= 57 {
-                            std.text.push_byte(mut word_buf, c)
-                            bi += 1
-                        } else {
-                            bi += 1
-                            break
-                        }
-                    } else {
-                        let dec = std.text.decode_char(raw, bi)
-                        let fc = fold_codepoint_to_ascii_lower(dec.c)
-                        bi += if dec.len > 0 { dec.len } else { 1 }
-                        let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
-                        if is_word {
-                            if fc < 128 {
-                                std.text.push_byte(mut word_buf, fc.to_u8())
-                            } else {
-                                std.text.push_scalar(mut word_buf, fc)
-                            }
-                        } else {
-                            break
-                        }
-                    }
-                }
-                let wlen = word_buf.len()
-                if wlen > 0 {
-                    if wlen >= min_len && wlen <= max_len {
-                        let c0 = word_buf.byte(0)
-                        let c0_ok = if c0 < 64 {
-                            (first_lo & (1u64 << c0.to_u64())) != 0
-                        } else if c0 < 128 {
-                            (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
-                        } else {
-                            has_non_ascii_target
-                        }
-                        if c0_ok {
-                            if find_str_index_view(exact_vocab, word_buf) is .Some(eid) {
-                                exact_pos.push(total_norm_words)
-                                exact_id.push(eid)
-                            }
-                            let sk = stem_into_len_view(word_buf, mut stem_buf)
-                            let st: view str = if sk < 0 { stem_buf } else { word_buf[0..sk.to_u64()] }
-                            if find_str_index_view(target_stems, st) is .Some(sid) {
-                                hit_pos.push(total_norm_words)
-                                hit_id.push(sid)
-                                seen_target[sid] = true
-                            }
-                        }
-                    }
-                    total_norm_words += 1
-                }
-            }
-        }
-    }
+    let scan = scan_body_keyphrase_hits(doc.body_text, target_stems, exact_vocab)
+    let hit_pos = scan.hit_pos
+    let hit_id = scan.hit_id
+    let exact_pos = scan.exact_pos
+    let exact_id = scan.exact_id
+    let seen_target = scan.seen_target
+    let total_norm_words = scan.total_norm_words
 
     // Precompute primary exact hits (reused by both intro fallback and density)
     let primary_exact_hits = if !keyphrases[0].norm.is_empty() {
@@ -3559,6 +3598,7 @@ priv fn flush_prominent_word_view(w: view str, mut stem_buf: str, mut counts: Ma
     }
 }
 
+@overflow(wrap)
 priv fn count_prominent_words_raw(
     raw: str,
     mut word_buf: str,
@@ -3595,7 +3635,7 @@ priv fn count_prominent_words_raw(
                 if !has_upper {
                     flush_prominent_word_view(raw[start..i], mut stem_buf, mut counts)
                 } else {
-                    std.text.clear(mut word_buf)
+                    word_buf = ""
                     for k in start..i {
                         let c = b[k]
                         std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
@@ -3607,44 +3647,7 @@ priv fn count_prominent_words_raw(
                 i += 1
             }
         } else {
-            // Word contains non-ASCII: copy prefix [start..i] into word_buf and decode through separator
-            std.text.clear(mut word_buf)
-            for k in start..i {
-                let c = b[k]
-                std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
-            }
-            while i < n {
-                let c = b[i]
-                if c < 128 {
-                    if c >= 97 && c <= 122 {
-                        std.text.push_byte(mut word_buf, c)
-                        i += 1
-                    } else if c >= 65 && c <= 90 {
-                        std.text.push_byte(mut word_buf, c + 32)
-                        i += 1
-                    } else if c >= 48 && c <= 57 {
-                        std.text.push_byte(mut word_buf, c)
-                        i += 1
-                    } else {
-                        i += 1
-                        break
-                    }
-                } else {
-                    let dec = std.text.decode_char(raw, i)
-                    let fc = fold_codepoint_to_ascii_lower(dec.c)
-                    i += if dec.len > 0 { dec.len } else { 1 }
-                    let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
-                    if is_word {
-                        if fc < 128 {
-                            std.text.push_byte(mut word_buf, fc.to_u8())
-                        } else {
-                            std.text.push_scalar(mut word_buf, fc)
-                        }
-                    } else {
-                        break
-                    }
-                }
-            }
+            decode_non_ascii_word(raw, start, mut i, mut word_buf)
             flush_prominent_word_view(word_buf, mut stem_buf, mut counts)
         }
     }
