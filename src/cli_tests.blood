@@ -395,3 +395,9 @@ test "cli_redirect_check_for_hops_flags_single_and_chained_redirects" {
     let c2 = redirect_check_for_hops(3, "https://example.com/final")
     assert(c2 is .Some(r) && r.id == "seo-redirect" && r.severity == "error" && r.detail.contains("3 hops"))
 }
+
+test "cli_resolve_recorded_target_uses_url_for_stdin" {
+    assert(resolve_recorded_target("-", "https://example.com/page-a") == "https://example.com/page-a")
+    assert(resolve_recorded_target("-", "") == "-")
+    assert(resolve_recorded_target("page.html", "https://example.com/page-a") == "page.html")
+}

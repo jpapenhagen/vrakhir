@@ -803,6 +803,14 @@ pub fn redirect_check_for_hops(num_redirects: u64, final_url: str) -> Option<Che
     }
 }
 
+pub fn resolve_recorded_target(target: str, url_override: str) -> str {
+    if target == "-" && !url_override.trim().is_empty() {
+        url_override.trim()
+    } else {
+        target.clone()
+    }
+}
+
 priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let html = ""
     let fetched_final_url = ""
@@ -846,7 +854,8 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         synonyms: cfg.synonyms.clone(),
         lang: cfg.lang.clone(),
     }
-    let report = audit_html_document(cfg.target, html, opts)
+    let recorded_target = resolve_recorded_target(cfg.target, cfg.url)
+    let report = audit_html_document(recorded_target, html, opts)
     if redirect_check_for_hops(fetched_redirects, fetched_final_url) is .Some(rc) {
         let updated_checks: Vec<CheckResult> = [move rc]
         for c in report.checks {
