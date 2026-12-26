@@ -418,3 +418,16 @@ test "cli_diff_not_found_message_distinguishes_ids_and_target" {
         _ => assert(false),
     }
 }
+
+test "cli_prefix_page_checks_does_not_duplicate_url_in_title" {
+    let out: Vec<CheckResult> = []
+    prefix_page_checks(
+        "https://example.com/about",
+        [make_check("seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "68 chars", "Shorten it.")],
+        mut out,
+    )
+    assert(out.len() == 1)
+    assert(out[0].id == "https://example.com/about:seo-title-length")
+    assert(out[0].title == "Title is too long")
+    assert(!out[0].title.contains("https://example.com/about"))
+}
