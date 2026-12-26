@@ -1,0 +1,369 @@
+namespace vrakhir
+
+priv fn effects_sample_html(title: str, h1: str, body_p: str, link_href: str) -> str {
+    let out = ""
+    out.push("<!DOCTYPE html><html lang=\"en\"><head>")
+    out.push("<meta charset=\"utf-8\">")
+    out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    out.push("<title>$title</title>")
+    out.push("<meta name=\"description\" content=\"A clear technical guide covering site structure, metadata, crawlability, and structured answers for search engines.\">")
+    out.push("<link rel=\"canonical\" href=\"https://example.com/guide\">")
+    out.push("<meta property=\"og:title\" content=\"$title\">")
+    out.push("<meta property=\"og:description\" content=\"Clear technical guide for modern websites.\">")
+    out.push("<meta property=\"og:image\" content=\"https://example.com/cover.png\">")
+    out.push("<meta property=\"og:url\" content=\"https://example.com/guide\">")
+    out.push("<meta name=\"twitter:card\" content=\"summary_large_image\">")
+    out.push("<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"headline\":\"$h1\",\"author\":{\"@type\":\"Person\",\"name\":\"Alex Rivera\"},\"datePublished\":\"2026-01-15\"}</script>")
+    out.push("</head><body>")
+    out.push("<h1>$h1</h1>")
+    out.push("<p>$body_p</p>")
+    out.push("<h2>Key Takeaways</h2>")
+    out.push("<ul><li>Keep titles concise and descriptive.</li><li>Link related pages clearly.</li></ul>")
+    out.push("<p>Explore the <a href=\"$link_href\">documentation index</a> for more details.</p>")
+    out.push("<img src=\"/images/diagram.png\" alt=\"Architecture diagram showing crawler flow\">")
+    out.push("</body></html>")
+    out
+}
+
+test "effects_memfs_collect_html_files_deterministic_and_bounded" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site/blog")?
+        std.sys.Fs.make_dir_all("/site/docs/api")?
+        std.sys.Fs.make_dir_all("/site/.hidden")?
+
+        std.sys.write_text("/site/zebra.html", "<html><body>z</body></html>")?
+        std.sys.write_text("/site/alpha.HTM", "<html><body>a</body></html>")?
+        std.sys.write_text("/site/readme.txt", "ignore me")?
+        std.sys.write_text("/site/styles.css", "body{}")?
+        std.sys.write_text("/site/.draft.html", "<html><body>hidden file</body></html>")?
+        std.sys.write_text("/site/.hidden/secret.html", "<html><body>hidden dir</body></html>")?
+        std.sys.write_text("/site/blog/post-2.html", "<html><body>p2</body></html>")?
+        std.sys.write_text("/site/blog/post-1.html", "<html><body>p1</body></html>")?
+        std.sys.write_text("/site/docs/index.html", "<html><body>docs</body></html>")?
+        std.sys.write_text("/site/docs/api/ref.htm", "<html><body>ref</body></html>")?
+
+        let all = collect_html_files("/site", 50)?
+        assert(all.len() == 6)
+        assert(all[0] == "/site/alpha.HTM")
+        assert(all[1] == "/site/zebra.html")
+        assert(all[2] == "/site/blog/post-1.html")
+        assert(all[3] == "/site/blog/post-2.html")
+        assert(all[4] == "/site/docs/index.html")
+        assert(all[5] == "/site/docs/api/ref.htm")
+
+        let capped = collect_html_files("/site", 3)?
+        assert(capped.len() == 3)
+        assert(capped[0] == "/site/alpha.HTM")
+        assert(capped[1] == "/site/zebra.html")
+        assert(capped[2] == "/site/blog/post-1.html")
+
+        let zero = collect_html_files("/site", 0)?
+        assert(zero.is_empty())
+
+        let missing_failed = false
+        let _: Vec<str> = collect_html_files("/site/does-not-exist", 10) catch {
+            FetchError { .. } => {
+                missing_failed = true
+                []
+            },
+        }
+        assert(missing_failed)
+    }
+}
+
+test "effects_memfs_read_optional_file_and_load_html" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.Fs.make_dir_all("/pages")?
+            std.sys.write_text("/pages/home.html", "<html><head><title>Home</title></head><body><h1>Welcome</h1></body></html>")?
+            let bad_utf8: Vec<u8> = [255, 254, 0, 128]
+            std.sys.Fs.write("/pages/corrupt.html", bad_utf8)?
+
+            let present = read_optional_file("/pages/home.html")
+            assert(present is .Some(text) && text.contains("<h1>Welcome</h1>"))
+            assert(read_optional_file("/pages/missing.html").is_none())
+            assert(read_optional_file("/pages/corrupt.html").is_none())
+
+            let loaded = load_html("/pages/home.html")?
+            assert(loaded.contains("<title>Home</title>"))
+
+            let missing_err = false
+            let _ = load_html("/pages/missing.html") catch {
+                FetchError { .. } => {
+                    missing_err = true
+                    ""
+                },
+            }
+            assert(missing_err)
+
+            let corrupt_err = false
+            let _ = load_html("/pages/corrupt.html") catch {
+                FetchError { .. } => {
+                    corrupt_err = true
+                    ""
+                },
+            }
+            assert(corrupt_err)
+
+            std.sys.Stdio.Capture.feed_text("<html><body><h1>From Stdin</h1></body></html>")
+            let from_stdin = load_html("-")?
+            assert(from_stdin.contains("From Stdin"))
+
+            let bad_stdin: Vec<u8> = [255, 254, 192]
+            std.sys.Stdio.Capture.feed(bad_stdin)
+            let bad_stdin_err = false
+            let _ = load_html("-") catch {
+                FetchError { .. } => {
+                    bad_stdin_err = true
+                    ""
+                },
+            }
+            assert(bad_stdin_err)
+        }
+    }
+}
+
+test "effects_memfs_stdio_run_cli_check_and_site_zero_disk_io" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+            std.sys.Fs.make_dir_all("/static-site/guides")?
+            let home_html = effects_sample_html(
+                "Static Site SEO & AEO Guide for Developers",
+                "Static Site SEO & AEO Guide",
+                "Clear site structure helps search engines and AI systems index every page accurately. First, keep metadata consistent across templates.",
+                "/guides/setup.html",
+            )
+            let guide_html = effects_sample_html(
+                "Setup Checklist for Clean HTML Templates",
+                "Setup Checklist for Clean HTML",
+                "Verify canonical links, headings, and descriptive image alt text before shipping. Furthermore, link back to the landing page.",
+                "/index.html",
+            )
+            std.sys.write_text("/static-site/index.html", home_html)?
+            std.sys.write_text("/static-site/guides/setup.html", guide_html)?
+            std.sys.write_text("/static-site/robots.txt", "User-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml\n")?
+            std.sys.write_text("/static-site/llms.txt", "# Example Docs\n\n> Concise documentation for search and AI crawlers.\n\n## Guides\n- [Setup](https://example.com/guides/setup.html): Setup checklist.\n")?
+
+            let code_check = run_cli(["check", "/static-site/index.html", "--no-save", "--format", "json"])
+            assert(code_check == 0)
+            let check_out = std.sys.Stdio.Capture.stdout_text()?
+            let check_err = std.sys.Stdio.Capture.stderr_text()?
+            assert(check_err.is_empty())
+            let decoded_check = std.json.decode<AuditReport>(check_out)?
+            assert(decoded_check.target == "/static-site/index.html")
+            assert(decoded_check.word_count > 10)
+            assert(decoded_check.score.seo_score <= 100)
+            assert(!decoded_check.checks.is_empty())
+
+            std.sys.Stdio.Capture.clear_stdout()
+            std.sys.Stdio.Capture.clear_stderr()
+
+            let code_site = run_cli(["site", "/static-site", "--no-save", "--format", "json"])
+            assert(code_site == 0)
+            let site_out = std.sys.Stdio.Capture.stdout_text()?
+            let site_err = std.sys.Stdio.Capture.stderr_text()?
+            assert(site_err.is_empty())
+            let decoded_site = std.json.decode<AuditReport>(site_out)?
+            assert(decoded_site.target == "/static-site")
+            assert(decoded_site.score.seo_score <= 100)
+            assert(decoded_site.score.aeo_score <= 100)
+            assert(!decoded_site.checks.is_empty())
+        }
+    }
+}
+
+test "effects_env_test_resolve_db_path_precedence_and_isolation" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Test } {
+            assert(std.sys.Env.Test.var_count() == 0)
+
+            let default_path = resolve_db_path("")
+            assert(!default_path.is_empty())
+            assert(default_path.ends_with("vrakhir.db"))
+
+            std.sys.Env.Test.set("VRAKHIR_DB", "  /virtual/env/history.db  ")
+            assert(resolve_db_path("") == "/virtual/env/history.db")
+            assert(resolve_db_path("   ") == "/virtual/env/history.db")
+            assert(resolve_db_path("  /explicit/cli/override.db  ") == "/explicit/cli/override.db")
+
+            std.sys.Env.Test.set("VRAKHIR_DB", "   \t  ")
+            let fallback_blank = resolve_db_path("")
+            assert(fallback_blank.ends_with("vrakhir.db"))
+
+            std.sys.Env.Test.unset("VRAKHIR_DB")
+            let fallback_unset = resolve_db_path("")
+            assert(fallback_unset.ends_with("vrakhir.db"))
+        }
+
+        // Fresh Env.Test layer must start completely isolated with zero leaked vars.
+        provide { std.sys.Env.Test } {
+            assert(std.sys.Env.Test.var_count() == 0)
+            assert(std.sys.Env.var("VRAKHIR_DB").is_none())
+        }
+    }
+}
+
+test "effects_score_checks_bounds_and_monotonicity" {
+    let empty_score = score_checks([])
+    assert(empty_score.seo_score == 100)
+    assert(empty_score.readability_score == 100)
+    assert(empty_score.aeo_score == 100)
+    assert(empty_score.seo_light == "green")
+    assert(empty_score.readability_light == "green")
+    assert(empty_score.aeo_light == "green")
+    assert(empty_score.errors == 0)
+    assert(empty_score.warnings == 0)
+    assert(empty_score.good == 0)
+
+    let all_err: Vec<CheckResult> = [
+        make_check("t1", Category.Technical, Severity.Error, "T1", "", "fix"),
+        make_check("t2", Category.Content, Severity.Error, "T2", "", "fix"),
+        make_check("r1", Category.Readability, Severity.Error, "R1", "", "fix"),
+        make_check("a1", Category.Aeo, Severity.Error, "A1", "", "fix"),
+    ]
+    let mixed_warn: Vec<CheckResult> = [
+        make_check("t1", Category.Technical, Severity.Warning, "T1", "", "fix"),
+        make_check("t2", Category.Content, Severity.Warning, "T2", "", "fix"),
+        make_check("r1", Category.Readability, Severity.Warning, "R1", "", "fix"),
+        make_check("a1", Category.Aeo, Severity.Warning, "A1", "", "fix"),
+    ]
+    let all_good: Vec<CheckResult> = [
+        make_check("t1", Category.Technical, Severity.Good, "T1", "", ""),
+        make_check("t2", Category.Content, Severity.Good, "T2", "", ""),
+        make_check("r1", Category.Readability, Severity.Good, "R1", "", ""),
+        make_check("a1", Category.Aeo, Severity.Good, "A1", "", ""),
+    ]
+
+    let s_err = score_checks(all_err)
+    let s_warn = score_checks(mixed_warn)
+    let s_good = score_checks(all_good)
+
+    assert(s_err.seo_score == 0 && s_err.seo_light == "red")
+    assert(s_err.readability_score == 0 && s_err.readability_light == "red")
+    assert(s_err.aeo_score == 0 && s_err.aeo_light == "red")
+    assert(s_err.errors == 4 && s_err.warnings == 0 && s_err.good == 0)
+
+    assert(s_warn.seo_score == 50 && s_warn.seo_light == "orange")
+    assert(s_warn.readability_score == 50 && s_warn.readability_light == "orange")
+    assert(s_warn.aeo_score == 50 && s_warn.aeo_light == "orange")
+    assert(s_warn.errors == 0 && s_warn.warnings == 4 && s_warn.good == 0)
+
+    assert(s_good.seo_score == 100 && s_good.seo_light == "green")
+    assert(s_good.readability_score == 100 && s_good.readability_light == "green")
+    assert(s_good.aeo_score == 100 && s_good.aeo_light == "green")
+    assert(s_good.errors == 0 && s_good.warnings == 0 && s_good.good == 4)
+
+    assert(s_err.seo_score <= s_warn.seo_score && s_warn.seo_score <= s_good.seo_score)
+    assert(s_err.readability_score <= s_warn.readability_score && s_warn.readability_score <= s_good.readability_score)
+    assert(s_err.aeo_score <= s_warn.aeo_score && s_warn.aeo_score <= s_good.aeo_score)
+
+    // Incremental monotonicity: upgrading one check at a time never reduces any bucket score.
+    let n_checks: u64 = 12
+    let prev_seo: u64 = 0
+    for good_count in 0..=n_checks {
+        let batch: Vec<CheckResult> = []
+        for i in 0..n_checks {
+            let sev = if i < good_count { Severity.Good } else { Severity.Error }
+            batch.push(make_check("c$i", Category.Technical, sev, "Check $i", "", ""))
+        }
+        let sc = score_checks(batch)
+        assert(sc.seo_score <= 100)
+        assert(sc.seo_score >= prev_seo)
+        assert(sc.errors + sc.warnings + sc.good == n_checks)
+        assert(sc.seo_light == traffic_light_str(light_for_score(sc.seo_score)))
+        prev_seo = sc.seo_score
+    }
+}
+
+test "effects_format_report_json_roundtrip_and_options" {
+    let html = effects_sample_html(
+        "Complete Technical SEO & AEO Guide",
+        "Complete Technical SEO & AEO Guide",
+        "Search engines rely on clear metadata, structured schema, and fast loading pages. First, check every heading level.",
+        "/sitemap",
+    )
+    let opts = AuditOptions {
+        url: "https://example.com/guide",
+        keyphrases: ["technical seo"],
+        synonyms: ["crawlability"],
+        lang: "en",
+    }
+    let report = audit_html_document("https://example.com/guide", html, opts)
+
+    let json_str = format_report(report, "json", false)
+    let decoded = std.json.decode<AuditReport>(json_str)?
+    assert(decoded.target == report.target)
+    assert(decoded.lang == report.lang)
+    assert(decoded.word_count == report.word_count)
+    assert(decoded.score.seo_score == report.score.seo_score)
+    assert(decoded.score.readability_score == report.score.readability_score)
+    assert(decoded.score.aeo_score == report.score.aeo_score)
+    assert(decoded.score.errors == report.score.errors)
+    assert(decoded.score.warnings == report.score.warnings)
+    assert(decoded.score.good == report.score.good)
+    assert(decoded.checks.len() == report.checks.len())
+
+    let diff = RunDiff {
+        target: report.target.clone(),
+        from_run_id: 10,
+        to_run_id: 11,
+        from_recorded_at: "2026-01-01T00:00:00Z",
+        to_recorded_at: "2026-01-02T00:00:00Z",
+        from_note: "before",
+        to_note: "after",
+        seo_delta: 12,
+        readability_delta: 4,
+        aeo_delta: -2,
+        errors_delta: -1,
+        warnings_delta: 0,
+        good_delta: 1,
+        fixed_checks: ["title_length"],
+        regressed_checks: ["aeo_faq"],
+    }
+    let json_with_diff = format_report_json_with_diff(report, 11, .Some(diff.clone()))
+    let decoded_with_diff = std.json.decode<AuditJsonOutput>(json_with_diff)?
+    assert(decoded_with_diff.run_id == 11)
+    assert(decoded_with_diff.target == report.target)
+    assert(decoded_with_diff.checks.len() == report.checks.len())
+    assert(decoded_with_diff.diff is .Some(d) && d.from_run_id == 10 && d.to_run_id == 11 && d.seo_delta == 12 && d.fixed_checks.len() == 1 && d.regressed_checks.len() == 1)
+
+    let compact_top1 = format_report_with_options(
+        report,
+        "compact",
+        FormatOptions { verbose: false, errors_only: false, top: 1, group_site: false },
+        11,
+        .Some(diff.clone()),
+    )
+    assert(compact_top1.contains("run:#11"))
+    assert(compact_top1.contains("delta (run #10 -> #11)"))
+
+    let md_errors_only = format_report_with_options(
+        report,
+        "markdown",
+        FormatOptions { verbose: false, errors_only: true, top: 0, group_site: false },
+        11,
+        .Some(diff),
+    )
+    assert(md_errors_only.contains("# vrakhir SEO & AEO Report"))
+    assert(md_errors_only.contains("## Impact vs Previous Run (#10 -> #11)"))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_helpers(text: str, score: u64) -> u64 {
+    let words = count_words(text)
+    let light = light_for_score(score)
+    let bonus: u64 = match light {
+        TrafficLight.Green => 2,
+        TrafficLight.Orange => 1,
+        TrafficLight.Red => 0,
+    }
+    words + bonus
+}
+
+test "effects_budget_zero_heap_allocs_hot_helpers" {
+    let sample = "Technical SEO and answer engine optimization depend on clean semantic markup"
+    let r1 = zero_alloc_hot_helpers(sample, 85)
+    assert(r1 == 13)
+    let r2 = zero_alloc_hot_helpers("   ", 40)
+    assert(r2 == 0)
+}
