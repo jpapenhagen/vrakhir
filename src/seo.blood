@@ -1589,8 +1589,43 @@ priv fn check_faq_question(q: std.json.Value, mut missing_name: bool, mut missin
     }
 }
 
+priv fn check_schema_url_value(val: std.json.Value, field_name: str, mut rel_urls: Vec<str>) {
+    if val.is_str() {
+        let s = (val.as_str() ?? "").trim()
+        if !s.is_empty() && !is_valid_http_url(s) {
+            rel_urls.push("$field_name '$s'")
+        }
+    } else if val.is_object() {
+        if val.get_view("url") is .Some(uv) {
+            if uv.is_str() {
+                let s = (uv.as_str() ?? "").trim()
+                if !s.is_empty() && !is_valid_http_url(s) {
+                    rel_urls.push("$field_name.url '$s'")
+                }
+            }
+        }
+    } else if val.is_array() {
+        let n = val.len()
+        for i in 0..n {
+            if val.at_view(i) is .Some(elem) {
+                check_schema_url_value(elem, field_name, mut rel_urls)
+            }
+        }
+    }
+}
+
 priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_notes: Vec<str>) {
     let req: Vec<str> = []
+    let rel_urls: Vec<str> = []
+    if v.get_view("url") is .Some(uv) {
+        check_schema_url_value(uv, "url", mut rel_urls)
+    }
+    if v.get_view("image") is .Some(iv) {
+        check_schema_url_value(iv, "image", mut rel_urls)
+    }
+    if v.get_view("logo") is .Some(lv) {
+        check_schema_url_value(lv, "logo", mut rel_urls)
+    }
     if schema_type == "Article" || schema_type == "NewsArticle" || schema_type == "BlogPosting" {
         if !has_non_empty_field(v, "headline") {
             req.push("headline")
@@ -1653,6 +1688,16 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
                         if !item.is_object() || !has_non_empty_field(item, "name") {
                             missing_name = true
                         }
+                        if item.is_object() {
+                            if item.get_view("item") is .Some(it_val) {
+                                if it_val.is_str() {
+                                    let s = (it_val.as_str() ?? "").trim()
+                                    if !s.is_empty() && !is_valid_http_url(s) {
+                                        rel_urls.push("itemListElement[].item '$s'")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if missing_pos {
@@ -1702,6 +1747,10 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
     if !req.is_empty() {
         let joined = std.text.join(req, ", ")
         missing_notes.push("$schema_type missing [$joined]")
+    }
+    if !rel_urls.is_empty() {
+        let joined = std.text.join(rel_urls, ", ")
+        missing_notes.push("$schema_type has relative URL(s) [$joined]")
     }
 }
 

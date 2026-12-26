@@ -747,3 +747,35 @@ test "JSON-LD validates nested FAQPage mainEntity and BreadcrumbList itemListEle
     assert c.detail.contains("mainEntity[].acceptedAnswer.text")
     assert c.detail.contains("itemListElement[].name")
 }
+
+test "JSON-LD flags relative URLs in url, image, logo, and breadcrumb item fields" {
+    let html = """
+<html lang="en">
+<head>
+    <title>Relative Schema URLs Test Page</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "Organization", "name": "Acme", "url": "/about", "logo": {"@type": "ImageObject", "url": "/img/logo.png"}},
+            {"@type": "Article", "headline": "News", "author": "Sam", "datePublished": "2026-01-01", "image": ["/img/hero.jpg"]},
+            {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "/home"}]}
+        ]
+    }
+    </script>
+</head>
+<body><h1>News</h1><p>Body.</p></body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/news")
+    let checks = run_seo_checks(doc, default_audit_options())
+    let .Some(c) = seo_find_check(checks, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert c.severity == "warning"
+    assert c.detail.contains("/about")
+    assert c.detail.contains("/img/logo.png")
+    assert c.detail.contains("/img/hero.jpg")
+    assert c.detail.contains("/home")
+}
