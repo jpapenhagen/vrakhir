@@ -3454,13 +3454,696 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
     }
 }
 
+priv struct SchemaContentContext {
+    has_body: bool,
+    body_norm_ready: bool,
+    body_norm: str,
+    title_norm_ready: bool,
+    title_norm: str,
+    h1_norm_ready: bool,
+    h1_norm: str,
+    headings_norm_ready: bool,
+    headings_norm: str,
+    links_norm_ready: bool,
+    links_norm: str,
+    stem_buf: str,
+    checked_count: u64,
+    mismatch_count: u64,
+    mismatches: Vec<str>,
+    drifted_fields: Vec<str>,
+}
+
+priv struct ParsedPrice {
+    digits: str,
+    has_decimal: bool,
+}
+
+priv fn new_schema_content_context(doc: HtmlDocument) -> SchemaContentContext {
+    SchemaContentContext {
+        has_body: !is_blank_str(doc.body_text),
+        body_norm_ready: false,
+        body_norm: "",
+        title_norm_ready: false,
+        title_norm: "",
+        h1_norm_ready: false,
+        h1_norm: "",
+        headings_norm_ready: false,
+        headings_norm: "",
+        links_norm_ready: false,
+        links_norm: "",
+        stem_buf: "",
+        checked_count: 0,
+        mismatch_count: 0,
+        mismatches: [],
+        drifted_fields: [],
+    }
+}
+
+priv fn ensure_schema_body_norm(doc: HtmlDocument, mut ctx: SchemaContentContext) {
+    if !ctx.body_norm_ready {
+        ctx.body_norm = normalize_for_match(doc.body_text)
+        ctx.body_norm_ready = true
+    }
+}
+
+priv fn ensure_schema_title_norm(doc: HtmlDocument, mut ctx: SchemaContentContext) {
+    if !ctx.title_norm_ready {
+        ctx.title_norm = normalize_for_match(doc.title)
+        ctx.title_norm_ready = true
+    }
+}
+
+priv fn ensure_schema_h1_norm(doc: HtmlDocument, mut ctx: SchemaContentContext) {
+    if !ctx.h1_norm_ready {
+        let buf = ""
+        for h in doc.headings {
+            if h.level == 1 && !h.text.is_empty() {
+                if !buf.is_empty() {
+                    buf.push(" ")
+                }
+                buf.push(h.text)
+            }
+        }
+        ctx.h1_norm = if buf.is_empty() { "" } else { normalize_for_match(buf) }
+        ctx.h1_norm_ready = true
+    }
+}
+
+priv fn ensure_schema_headings_norm(doc: HtmlDocument, mut ctx: SchemaContentContext) {
+    if !ctx.headings_norm_ready {
+        let buf = ""
+        for h in doc.headings {
+            if !h.text.is_empty() {
+                if !buf.is_empty() {
+                    buf.push(" ")
+                }
+                buf.push(h.text)
+            }
+        }
+        ctx.headings_norm = if buf.is_empty() { "" } else { normalize_for_match(buf) }
+        ctx.headings_norm_ready = true
+    }
+}
+
+priv fn ensure_schema_links_norm(doc: HtmlDocument, mut ctx: SchemaContentContext) {
+    if !ctx.links_norm_ready {
+        let buf = ""
+        for link in doc.links {
+            if !link.text.is_empty() {
+                if !buf.is_empty() {
+                    buf.push(" ")
+                }
+                buf.push(link.text)
+            }
+        }
+        ctx.links_norm = if buf.is_empty() { "" } else { normalize_for_match(buf) }
+        ctx.links_norm_ready = true
+    }
+}
+
+priv fn is_schema_stopword(w: str) -> bool {
+    if is_keyphrase_stopword(w) {
+        return true
+    }
+    let n = w.len()
+    if n == 1 {
+        w == "i"
+    } else if n == 2 {
+        w == "is" || w == "be" || w == "do" || w == "it" || w == "we" || w == "my"
+            || w == "me" || w == "at" || w == "by" || w == "as" || w == "if" || w == "es"
+            || w == "se" || w == "su" || w == "tu" || w == "mi" || w == "te"
+    } else if n == 3 {
+        w == "are" || w == "was" || w == "can" || w == "did" || w == "has" || w == "how"
+            || w == "why" || w == "who" || w == "you" || w == "our" || w == "its" || w == "que"
+            || w == "son" || w == "nos" || w == "mas" || w == "sin" || w == "hay"
+    } else if n == 4 {
+        w == "does" || w == "will" || w == "have" || w == "what" || w == "when" || w == "your"
+            || w == "they" || w == "this" || w == "that" || w == "with" || w == "from" || w == "como"
+            || w == "cual"
+    } else if n == 5 {
+        w == "would" || w == "could" || w == "where" || w == "which" || w == "their" || w == "donde"
+            || w == "quien" || w == "sobre" || w == "entre"
+    } else if n == 6 {
+        w == "should" || w == "cuando"
+    } else {
+        false
+    }
+}
+
+priv fn extract_schema_stemmed_words(norm: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if norm.is_empty() {
+        return out
+    }
+    let b: [u8] = norm
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && b[i] == 32 {
+            i += 1
+        }
+        let start = i
+        while i < n && b[i] != 32 {
+            i += 1
+        }
+        if i > start {
+            let w = std.text.from_utf8_lossy(b[start..i])
+            if !is_schema_stopword(w) {
+                let s = stem_token(w)
+                if !s.is_empty() && !out.contains(s) {
+                    out.push(move s)
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        let fallback = extract_content_words_from_norm(norm)
+        for w in fallback {
+            let s = stem_token(w)
+            if !s.is_empty() && !out.contains(s) {
+                out.push(move s)
+            }
+        }
+    }
+    out
+}
+
+priv fn norm_contains_phrase_fast(haystack_norm: view str, needle_norm: view str) -> bool {
+    let hb: [u8] = haystack_norm
+    let nb: [u8] = needle_norm
+    let hlen = hb.len()
+    let nlen = nb.len()
+    if nlen == 0 || hlen == 0 || nlen > hlen {
+        return false
+    }
+    let pos: u64 = 0
+    while pos + nlen <= hlen {
+        let found = std.bytes.find(hb, pos, hlen, nb)
+        if found >= hlen {
+            break
+        }
+        let left_ok = found == 0 || is_word_boundary_byte(hb[found - 1])
+        let right_idx = found + nlen
+        let right_ok = right_idx == hlen || is_word_boundary_byte(hb[right_idx])
+        if left_ok && right_ok {
+            return true
+        }
+        pos = found + 1
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn text_matches_stemmed_threshold_reuse(
+    text_norm: view str,
+    cwords: Vec<str>,
+    min_required: u64,
+    mut stem_buf: str,
+) -> bool {
+    let cn = cwords.len()
+    if cn == 0 || min_required == 0 || text_norm.is_empty() {
+        return false
+    }
+    let target = if min_required > cn { cn } else { min_required }
+    let b: [u8] = text_norm
+    let n = b.len()
+    if cn <= 64 {
+        let seen_mask: u64 = 0
+        let seen_count: u64 = 0
+        let i: u64 = 0
+        while i < n {
+            while i < n && b[i] == 32 {
+                i += 1
+            }
+            let start = i
+            while i < n && b[i] != 32 {
+                i += 1
+            }
+            if i > start {
+                let tok = text_norm[start..i]
+                let sk = stem_into_len_view(tok, mut stem_buf)
+                let st: view str = if sk < 0 { stem_buf } else { tok[0..sk.to_u64()] }
+                if find_str_index_view(cwords, st) is .Some(idx) {
+                    let bit = 1u64 << idx
+                    if (seen_mask & bit) == 0 {
+                        seen_mask = seen_mask | bit
+                        seen_count += 1
+                        if seen_count >= target {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+    let seen: Vec<bool> = Vec.filled(cn, false)
+    let seen_count: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        while i < n && b[i] == 32 {
+            i += 1
+        }
+        let start = i
+        while i < n && b[i] != 32 {
+            i += 1
+        }
+        if i > start {
+            let tok = text_norm[start..i]
+            let sk = stem_into_len_view(tok, mut stem_buf)
+            let st: view str = if sk < 0 { stem_buf } else { tok[0..sk.to_u64()] }
+            if find_str_index_view(cwords, st) is .Some(idx) {
+                if !seen[idx] {
+                    seen[idx] = true
+                    seen_count += 1
+                    if seen_count >= target {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn norm_matches_schema_text(haystack_norm: view str, needle_norm: str, mut stem_buf: str) -> bool {
+    if haystack_norm.is_empty() || needle_norm.is_empty() {
+        return false
+    }
+    if norm_contains_phrase_fast(haystack_norm, needle_norm) {
+        return true
+    }
+    let cwords = extract_schema_stemmed_words(needle_norm)
+    let cn = cwords.len()
+    if cn == 0 {
+        return false
+    }
+    let min_req = if cn <= 3 { cn } else { (cn * 3 + 3) / 4 }
+    text_matches_stemmed_threshold_reuse(haystack_norm, cwords, min_req, mut stem_buf)
+}
+
+priv fn extract_price_from_json(v: std.json.Value) -> Option<ParsedPrice> {
+    let is_num = v.is_number()
+    let raw = if is_num {
+        v.encode()
+    } else if v.is_str() {
+        (v.as_str() ?? "").trim()
+    } else {
+        return .None
+    }
+    let b: [u8] = raw
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && !(b[start] >= 48 && b[start] <= 57) {
+        start += 1
+    }
+    if start >= n {
+        return .None
+    }
+    let end = start
+    let last_digit = start
+    while end < n {
+        let c = b[end]
+        if c >= 48 && c <= 57 {
+            last_digit = end
+            end += 1
+        } else if c == 44 || c == 46 || c == 32 || c == 39 || c == 95 {
+            end += 1
+        } else {
+            break
+        }
+    }
+    let span_end = last_digit + 1
+
+    let last_sep_idx = span_end
+    let has_sep = false
+    for idx in start..span_end {
+        if b[idx] == 44 || b[idx] == 46 {
+            last_sep_idx = idx
+            has_sep = true
+        }
+    }
+
+    let cutoff = span_end
+    let has_decimal = false
+    if has_sep {
+        let after_digits: u64 = 0
+        let all_zero = true
+        for idx in (last_sep_idx + 1)..span_end {
+            let c = b[idx]
+            if c >= 48 && c <= 57 {
+                after_digits += 1
+                if c != 48 {
+                    all_zero = false
+                }
+            }
+        }
+        let treat_as_decimal = if is_num {
+            b[last_sep_idx] == 46
+        } else {
+            after_digits == 1 || after_digits == 2
+        }
+        if treat_as_decimal {
+            if all_zero {
+                cutoff = last_sep_idx
+            } else {
+                has_decimal = true
+                // Trim trailing fractional zeros (e.g. 1200.50 -> 1200.5)
+                let trim_end = span_end
+                while trim_end > last_sep_idx + 1 && b[trim_end - 1] == 48 {
+                    trim_end -= 1
+                }
+                cutoff = trim_end
+            }
+        }
+    }
+
+    let out = std.bytes.Bytes.with_capacity(cutoff - start)
+    for idx in start..cutoff {
+        let c = b[idx]
+        if c >= 48 && c <= 57 {
+            out.push_byte(c)
+        }
+    }
+    if out.is_empty() {
+        return .None
+    }
+    .Some(ParsedPrice {
+        digits: std.bytes.Bytes.into_str_lossy(move out),
+        has_decimal: has_decimal,
+    })
+}
+
+priv fn body_contains_price_digits(haystack: str, price: ParsedPrice) -> bool {
+    let hb: [u8] = haystack
+    let db: [u8] = price.digits
+    let hlen = hb.len()
+    let dlen = db.len()
+    if hlen == 0 || dlen == 0 {
+        return false
+    }
+    let first = db[0]
+    let i: u64 = 0
+    while i < hlen {
+        if hb[i] == first && (i == 0 || !(hb[i - 1] >= 48 && hb[i - 1] <= 57)) {
+            let hi = i + 1
+            let di: u64 = 1
+            let sep_run: u64 = 0
+            let saw_dec_sep = false
+            while di < dlen && hi < hlen {
+                let c = hb[hi]
+                if c >= 48 && c <= 57 {
+                    if c != db[di] {
+                        break
+                    }
+                    di += 1
+                    hi += 1
+                    sep_run = 0
+                } else if sep_run == 0 && (c == 44 || c == 46 || c == 32 || c == 39 || c == 95) {
+                    if c == 44 || c == 46 {
+                        saw_dec_sep = true
+                    }
+                    hi += 1
+                    sep_run = 1
+                } else if sep_run == 0 && c == 194 && hi + 1 < hlen && hb[hi + 1] == 160 {
+                    // UTF-8 NBSP
+                    hi += 2
+                    sep_run = 1
+                } else if sep_run == 0 && c == 226 && hi + 2 < hlen && hb[hi + 1] == 128 && hb[hi + 2] == 175 {
+                    // UTF-8 narrow NBSP
+                    hi += 3
+                    sep_run = 1
+                } else {
+                    break
+                }
+            }
+            if di == dlen && (!price.has_decimal || saw_dec_sep) {
+                // If price had a decimal with trimmed trailing zeros (e.g. 1200.5), allow trailing '0's (e.g. $1,200.50)
+                if price.has_decimal {
+                    while hi < hlen && hb[hi] == 48 {
+                        hi += 1
+                    }
+                }
+                let boundary_ok = if hi >= hlen {
+                    true
+                } else if hb[hi] >= 48 && hb[hi] <= 57 {
+                    false
+                } else if !price.has_decimal && (hb[hi] == 44 || hb[hi] == 46) {
+                    // Check digits immediately following separator:
+                    // - 0 digits (e.g. "$1,200.") -> ok
+                    // - 1-2 all-zero digits (e.g. "$1,200.00") -> ok
+                    // - 3+ digits (e.g. "$1,200,000") or non-zero decimals (e.g. "$1,200.50") -> not a match
+                    let k = hi + 1
+                    let after_digits: u64 = 0
+                    let all_zero = true
+                    while k < hlen && hb[k] >= 48 && hb[k] <= 57 {
+                        after_digits += 1
+                        if hb[k] != 48 {
+                            all_zero = false
+                        }
+                        k += 1
+                    }
+                    after_digits == 0 || (after_digits <= 2 && all_zero)
+                } else {
+                    true
+                }
+                if boundary_ok {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn truncate_schema_snippet(s: str, max_bytes: u64) -> str {
+    let trimmed = s.trim()
+    if trimmed.len() <= max_bytes {
+        return trimmed
+    }
+    let cut = trimmed.floor_char_boundary(max_bytes)
+    "${trimmed[0..cut]}..."
+}
+
+priv fn record_schema_mismatch(mut ctx: SchemaContentContext, field_label: str, detail_entry: str) {
+    ctx.mismatch_count += 1
+    if ctx.mismatches.len() < 6 && !ctx.mismatches.contains(detail_entry) {
+        ctx.mismatches.push(detail_entry.clone())
+    }
+    if !ctx.drifted_fields.contains(field_label) {
+        ctx.drifted_fields.push(field_label.clone())
+    }
+}
+
+priv fn check_schema_name_visible(
+    doc: HtmlDocument,
+    raw_name: str,
+    field_label: str,
+    mut ctx: SchemaContentContext,
+) {
+    let norm = normalize_for_match(raw_name)
+    if norm.is_empty() {
+        return
+    }
+    ctx.checked_count += 1
+    ensure_schema_h1_norm(doc, mut ctx)
+    if norm_matches_schema_text(ctx.h1_norm, norm, mut ctx.stem_buf) {
+        return
+    }
+    ensure_schema_title_norm(doc, mut ctx)
+    if norm_matches_schema_text(ctx.title_norm, norm, mut ctx.stem_buf) {
+        return
+    }
+    ensure_schema_body_norm(doc, mut ctx)
+    if norm_matches_schema_text(ctx.body_norm, norm, mut ctx.stem_buf) {
+        return
+    }
+    let snip = truncate_schema_snippet(raw_name, 60)
+    record_schema_mismatch(mut ctx, field_label, "$field_label '$snip'")
+}
+
+priv fn check_offer_price_visible(
+    doc: HtmlDocument,
+    offer: std.json.Value,
+    field_label: str,
+    mut ctx: SchemaContentContext,
+) {
+    if !offer.is_object() {
+        return
+    }
+    let price_val_opt = offer.get_view("price")
+    if price_val_opt.is_none() {
+        price_val_opt = offer.get_view("lowPrice")
+    }
+    let .Some(pv) = price_val_opt else {
+        return
+    }
+    let .Some(parsed_price) = extract_price_from_json(pv) else {
+        return
+    }
+    ctx.checked_count += 1
+    if body_contains_price_digits(doc.body_text, parsed_price) {
+        return
+    }
+    if parsed_price.digits == "0" {
+        ensure_schema_body_norm(doc, mut ctx)
+        if norm_contains_phrase_fast(ctx.body_norm, "free") || norm_contains_phrase_fast(ctx.body_norm, "gratis") {
+            return
+        }
+    }
+    let raw_price = if pv.is_str() { (pv.as_str() ?? "").trim() } else { pv.encode() }
+    let snip = truncate_schema_snippet(raw_price, 32)
+    record_schema_mismatch(mut ctx, field_label, "$field_label '$snip'")
+}
+
+priv fn check_faq_question_drift(
+    doc: HtmlDocument,
+    q: std.json.Value,
+    mut ctx: SchemaContentContext,
+) {
+    if !q.is_object() {
+        return
+    }
+    let .Some(nv) = q.get_view("name") else {
+        return
+    }
+    let .Some(q_name) = nv.as_str() else {
+        return
+    }
+    let norm = normalize_for_match(q_name)
+    if norm.is_empty() {
+        return
+    }
+    ctx.checked_count += 1
+    if !doc.headings.is_empty() {
+        ensure_schema_headings_norm(doc, mut ctx)
+        if norm_matches_schema_text(ctx.headings_norm, norm, mut ctx.stem_buf) {
+            return
+        }
+    }
+    ensure_schema_body_norm(doc, mut ctx)
+    if norm_matches_schema_text(ctx.body_norm, norm, mut ctx.stem_buf) {
+        return
+    }
+    let snip = truncate_schema_snippet(q_name, 60)
+    record_schema_mismatch(mut ctx, "FAQPage.Question.name", "FAQPage question '$snip'")
+}
+
+priv fn check_entity_content_drift(
+    doc: HtmlDocument,
+    v: std.json.Value,
+    schema_type: str,
+    mut ctx: SchemaContentContext,
+) {
+    if !ctx.has_body {
+        return
+    }
+    if schema_type == "Article" || schema_type == "BlogPosting" || schema_type == "NewsArticle" {
+        if v.get_view("headline") is .Some(hv) {
+            if hv.as_str() is .Some(headline) {
+                check_schema_name_visible(doc, headline, "$schema_type.headline", mut ctx)
+            }
+        }
+    } else if schema_type == "FAQPage" {
+        if v.get_view("mainEntity") is .Some(me) {
+            if me.is_array() {
+                let n = me.len()
+                for i in 0..n {
+                    if me.at_view(i) is .Some(item) {
+                        check_faq_question_drift(doc, item, mut ctx)
+                    }
+                }
+            } else if me.is_object() {
+                check_faq_question_drift(doc, me, mut ctx)
+            }
+        }
+    } else if schema_type == "Product" || schema_type == "RealEstateListing" {
+        if v.get_view("name") is .Some(nv) {
+            if nv.as_str() is .Some(name) {
+                check_schema_name_visible(doc, name, "$schema_type.name", mut ctx)
+            }
+        }
+        if v.get_view("offers") is .Some(offers) {
+            if offers.is_object() {
+                check_offer_price_visible(doc, offers, "$schema_type.offers.price", mut ctx)
+            } else if offers.is_array() {
+                let n = offers.len()
+                for i in 0..n {
+                    if offers.at_view(i) is .Some(elem) {
+                        check_offer_price_visible(doc, elem, "$schema_type.offers.price", mut ctx)
+                    }
+                }
+            }
+        } else if schema_type == "RealEstateListing" {
+            check_offer_price_visible(doc, v, "RealEstateListing.price", mut ctx)
+        }
+    } else if schema_type == "Offer" {
+        if v.get_view("name") is .Some(nv) {
+            if nv.as_str() is .Some(name) {
+                check_schema_name_visible(doc, name, "Offer.name", mut ctx)
+            }
+        }
+        check_offer_price_visible(doc, v, "Offer.price", mut ctx)
+    } else if schema_type == "BreadcrumbList" {
+        if v.get_view("itemListElement") is .Some(items) {
+            if items.is_array() {
+                let n = items.len()
+                for i in 0..n {
+                    if items.at_view(i) is .Some(item) {
+                        if item.is_object() {
+                            if item.get_view("name") is .Some(nv) {
+                                if nv.as_str() is .Some(bname) {
+                                    let bnorm = normalize_for_match(bname)
+                                    if !bnorm.is_empty() {
+                                        ctx.checked_count += 1
+                                        let matched = false
+                                        if !doc.links.is_empty() {
+                                            ensure_schema_links_norm(doc, mut ctx)
+                                            if norm_matches_schema_text(ctx.links_norm, bnorm, mut ctx.stem_buf) {
+                                                matched = true
+                                            }
+                                        }
+                                        if !matched {
+                                            ensure_schema_body_norm(doc, mut ctx)
+                                            if norm_matches_schema_text(ctx.body_norm, bnorm, mut ctx.stem_buf) {
+                                                matched = true
+                                            }
+                                        }
+                                        if !matched {
+                                            ensure_schema_title_norm(doc, mut ctx)
+                                            if norm_matches_schema_text(ctx.title_norm, bnorm, mut ctx.stem_buf) {
+                                                matched = true
+                                            }
+                                        }
+                                        if !matched {
+                                            let snip = truncate_schema_snippet(bname, 50)
+                                            record_schema_mismatch(
+                                                mut ctx,
+                                                "BreadcrumbList.itemListElement[].name",
+                                                "BreadcrumbList item '$snip'",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn inspect_schema_object(
+    doc: HtmlDocument,
     obj: std.json.Value,
     require_context: bool,
     block_idx: u64,
     mut valid_types: Vec<str>,
     mut errors: Vec<str>,
     mut missing_notes: Vec<str>,
+    mut content_ctx: SchemaContentContext,
 ) {
     if require_context && !context_mentions_schema_org(obj) {
         errors.push("block #$block_idx missing valid @context (https://schema.org)")
@@ -3482,6 +4165,7 @@ priv fn inspect_schema_object(
                             for t in ntypes {
                                 valid_types.push(t.clone())
                                 validate_entity_fields(node, t, mut missing_notes)
+                                check_entity_content_drift(doc, node, t, mut content_ctx)
                             }
                         }
                     } else {
@@ -3500,6 +4184,7 @@ priv fn inspect_schema_object(
         for t in types {
             valid_types.push(t.clone())
             validate_entity_fields(obj, t, mut missing_notes)
+            check_entity_content_drift(doc, obj, t, mut content_ctx)
         }
     }
 }
@@ -3520,6 +4205,7 @@ priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
     let valid_types: Vec<str> = []
     let parse_or_struct_errors: Vec<str> = []
     let missing_notes: Vec<str> = []
+    let content_ctx = new_schema_content_context(doc)
 
     let block_num: u64 = 0
     for raw in doc.json_ld_blocks {
@@ -3531,7 +4217,16 @@ priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
         }
 
         if val.is_object() {
-            inspect_schema_object(val, true, block_num, mut valid_types, mut parse_or_struct_errors, mut missing_notes)
+            inspect_schema_object(
+                doc,
+                val,
+                true,
+                block_num,
+                mut valid_types,
+                mut parse_or_struct_errors,
+                mut missing_notes,
+                mut content_ctx,
+            )
         } else if val.is_array() {
             let n = val.len()
             if n == 0 {
@@ -3540,7 +4235,16 @@ priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
             for i in 0..n {
                 if val.at_view(i) is .Some(elem) {
                     if elem.is_object() {
-                        inspect_schema_object(elem, true, block_num, mut valid_types, mut parse_or_struct_errors, mut missing_notes)
+                        inspect_schema_object(
+                            doc,
+                            elem,
+                            true,
+                            block_num,
+                            mut valid_types,
+                            mut parse_or_struct_errors,
+                            mut missing_notes,
+                            mut content_ctx,
+                        )
                     } else {
                         parse_or_struct_errors.push("block #$block_num item [$i] is not a JSON object")
                     }
@@ -3592,6 +4296,36 @@ priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
             "All recognized Schema.org types include their key fields.",
             "",
         ))
+    }
+
+    if content_ctx.checked_count > 0 {
+        if !content_ctx.mismatches.is_empty() {
+            let joined = std.text.join(content_ctx.mismatches, "; ")
+            let suffix = if content_ctx.mismatch_count > content_ctx.mismatches.len() {
+                let extra = content_ctx.mismatch_count - content_ctx.mismatches.len()
+                " (+$extra more)"
+            } else {
+                ""
+            }
+            let fix_fields = std.text.join(content_ctx.drifted_fields, ", ")
+            out.push(make_check(
+                "seo-schema-content-mismatch",
+                Category.Schema,
+                Severity.Warning,
+                "JSON-LD content differs from visible page",
+                "Found ${content_ctx.mismatch_count} JSON-LD field(s) not reflected in visible content: $joined$suffix.",
+                "Align JSON-LD values with visible page content for: $fix_fields.",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-schema-content-mismatch",
+                Category.Schema,
+                Severity.Good,
+                "JSON-LD matches visible page content",
+                "Cross-checked ${content_ctx.checked_count} JSON-LD content field(s) against visible page text with no drift detected.",
+                "",
+            ))
+        }
     }
 }
 
