@@ -238,3 +238,22 @@ test "parse_document excludes UI chrome tags from prose while preserving links a
     assert !doc.body_text.contains("SVG icon")
     assert !doc.body_text.contains("Copyright footer")
 }
+
+test "parse_document excludes table and dl contents from section_word_counts while keeping body_text and table_count" {
+    let rows = ""
+    for _ in 0..40 {
+        rows.push("<tr><td>Provider Name</td><td>Standard annual rate with transparent monthly fee schedule</td></tr>")
+    }
+    let defs = ""
+    for _ in 0..35 {
+        defs.push("<dt>Glossary Term</dt><dd>Concise definition explaining how this financial term applies to monthly payments.</dd>")
+    }
+    let html = "<!DOCTYPE html><html lang=\"en\"><body><h1>Rate Comparison</h1><p>Compare options below.</p><h2>Providers</h2><table>$rows</table><h2>Glossary</h2><dl>$defs</dl></body></html>"
+    let doc = parse_document(html, "https://example.com/rates")
+
+    assert doc.table_count == 1
+    assert count_words(doc.body_text) > 400
+    for swc in doc.section_word_counts {
+        assert swc < 50
+    }
+}
