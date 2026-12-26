@@ -1673,6 +1673,7 @@ priv fn record_body_candidate(
     }
 }
 
+@inline(never)
 @overflow(wrap)
 priv fn check_candidate_at(
     raw: str,
@@ -1794,267 +1795,29 @@ priv fn skip_word_remainder(raw: str, mut bi: u64) {
 
 @inline(never)
 @overflow(wrap)
-priv fn scan_body_keyphrase_hits(
+priv fn scan_body_scalar_range(
     raw: str,
+    mut bi: u64,
+    limit: u64,
+    min_len: u64,
+    max_len: u64,
+    first_lo: u64,
+    first_hi: u64,
+    has_non_ascii_target: bool,
     target_stems: Vec<str>,
     exact_vocab: Vec<str>,
-) -> BodyKeyphraseScan {
-    let hit_pos: Vec<u64> = Vec.with_capacity(64)
-    let hit_id: Vec<u64> = Vec.with_capacity(64)
-    let exact_pos: Vec<u64> = Vec.with_capacity(64)
-    let exact_id: Vec<u64> = Vec.with_capacity(64)
-    let seen_target: Vec<bool> = Vec.filled(target_stems.len(), false)
-    let total_norm_words: u64 = 0
-    if (target_stems.is_empty() && exact_vocab.is_empty()) || raw.is_empty() {
-        return BodyKeyphraseScan {
-            hit_pos: move hit_pos,
-            hit_id: move hit_id,
-            exact_pos: move exact_pos,
-            exact_id: move exact_id,
-            seen_target: move seen_target,
-            total_norm_words: 0,
-        }
-    }
-    let min_len: u64 = 1000000
-    let max_len: u64 = 0
-    let first_lo: u64 = 0
-    let first_hi: u64 = 0
-    let pair_mask: u64 = 0
-    let has_len1 = false
-    let has_non_ascii_target = false
-    for sw in target_stems {
-        let slen = sw.len()
-        if slen > 0 {
-            if slen < min_len {
-                min_len = slen
-            }
-            if slen + 2 > max_len {
-                max_len = slen + 2
-            }
-            let c0 = sw.byte(0)
-            if c0 < 64 {
-                first_lo = first_lo | (1u64 << c0.to_u64())
-            } else if c0 < 128 {
-                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
-            } else {
-                has_non_ascii_target = true
-            }
-            if slen >= 2 {
-                pair_mask = pair_mask | pair_bit(c0, sw.byte(1))
-            } else {
-                has_len1 = true
-            }
-        }
-    }
-    for ew in exact_vocab {
-        let elen = ew.len()
-        if elen > 0 {
-            if elen < min_len {
-                min_len = elen
-            }
-            if elen > max_len {
-                max_len = elen
-            }
-            let c0 = ew.byte(0)
-            if c0 < 64 {
-                first_lo = first_lo | (1u64 << c0.to_u64())
-            } else if c0 < 128 {
-                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
-            } else {
-                has_non_ascii_target = true
-            }
-            if elen >= 2 {
-                pair_mask = pair_mask | pair_bit(c0, ew.byte(1))
-            } else {
-                has_len1 = true
-            }
-        }
-    }
-
+    mut word_buf: str,
+    mut stem_buf: str,
+    mut hit_pos: Vec<u64>,
+    mut hit_id: Vec<u64>,
+    mut exact_pos: Vec<u64>,
+    mut exact_id: Vec<u64>,
+    mut seen_target: Vec<bool>,
+    mut total_norm_words: u64,
+) {
     let bb: [u8] = raw
     let bn = bb.len()
-    let word_buf = ""
-    let stem_buf = ""
-    let bi: u64 = 0
-    let prev_in_word: u32 = 0u32
-    let v_128 = std.simd.u8x32.splat(128u8)
-
-    while bi + 32u64 <= bn {
-        let v = std.simd.u8x32.load_slice(bb, bi)
-        let na_mask = std.simd.boolx32.bitmask(v >= v_128)
-        if na_mask == 0u32 {
-            let vl = std.simd.u8x32.to_ascii_lower(v)
-            let is_alpha = std.simd.u8x32.in_range(vl, 97u8, 122u8)
-            let is_digit = std.simd.u8x32.in_range(v, 48u8, 57u8)
-            let word_mask = std.simd.boolx32.bitmask(is_alpha) | std.simd.boolx32.bitmask(is_digit)
-            let prev_word = (word_mask << 1u32) | prev_in_word
-            let starts = word_mask & (prev_word ^ 4294967295u32)
-            let m = starts
-            let w_idx = total_norm_words
-            while m != 0u32 {
-                let pos = std.u32.trailing_zeros(m).to_u64()
-                m = m & (m - 1u32)
-                let abs_pos = bi + pos
-                let raw_c0 = bb[abs_pos]
-                let c0 = if raw_c0 >= 65 && raw_c0 <= 90 { raw_c0 + 32 } else { raw_c0 }
-                let c0_ok = if c0 < 64 {
-                    (first_lo & (1u64 << c0.to_u64())) != 0
-                } else {
-                    (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
-                }
-                if c0_ok {
-                    let pair_ok = if has_len1 || abs_pos + 1 >= bn {
-                        true
-                    } else {
-                        let raw_c1 = bb[abs_pos + 1]
-                        if raw_c1 >= 128 {
-                            true
-                        } else {
-                            let c1 = if raw_c1 >= 65 && raw_c1 <= 90 { raw_c1 + 32 } else { raw_c1 }
-                            (pair_mask & pair_bit(c0, c1)) != 0
-                        }
-                    }
-                    if pair_ok {
-                        check_candidate_at(
-                            raw,
-                            abs_pos,
-                            w_idx,
-                            min_len,
-                            max_len,
-                            target_stems,
-                            exact_vocab,
-                            mut word_buf,
-                            mut stem_buf,
-                            mut hit_pos,
-                            mut hit_id,
-                            mut exact_pos,
-                            mut exact_id,
-                            mut seen_target,
-                        )
-                    }
-                }
-                w_idx += 1
-            }
-            total_norm_words = w_idx
-            prev_in_word = word_mask >> 31u32
-            bi += 32
-        } else {
-            if prev_in_word != 0u32 {
-                skip_word_remainder(raw, mut bi)
-                prev_in_word = 0u32
-            }
-            let chunk_limit = bi + 32
-            let limit = if chunk_limit < bn { chunk_limit } else { bn }
-            while bi < limit {
-                let start = bi
-                let has_upper = false
-                let has_non_ascii = false
-                while bi < bn {
-                    let c = bb[bi]
-                    if c >= 97 && c <= 122 {
-                        bi += 1
-                    } else if c >= 65 && c <= 90 {
-                        has_upper = true
-                        bi += 1
-                    } else if c >= 48 && c <= 57 {
-                        bi += 1
-                    } else if c >= 128 {
-                        has_non_ascii = true
-                        break
-                    } else {
-                        break
-                    }
-                }
-                if !has_non_ascii {
-                    let wlen = bi - start
-                    if wlen > 0 {
-                        if wlen >= min_len && wlen <= max_len {
-                            let raw_c0 = bb[start]
-                            let c0 = if raw_c0 >= 65 && raw_c0 <= 90 { raw_c0 + 32 } else { raw_c0 }
-                            let c0_ok = if c0 < 64 {
-                                (first_lo & (1u64 << c0.to_u64())) != 0
-                            } else {
-                                (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
-                            }
-                            if c0_ok {
-                                if !has_upper {
-                                    record_body_candidate(
-                                        raw[start..bi],
-                                        total_norm_words,
-                                        target_stems,
-                                        exact_vocab,
-                                        mut stem_buf,
-                                        mut hit_pos,
-                                        mut hit_id,
-                                        mut exact_pos,
-                                        mut exact_id,
-                                        mut seen_target,
-                                    )
-                                } else {
-                                    word_buf = ""
-                                    for k in start..bi {
-                                        let c = bb[k]
-                                        std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
-                                    }
-                                    record_body_candidate(
-                                        word_buf,
-                                        total_norm_words,
-                                        target_stems,
-                                        exact_vocab,
-                                        mut stem_buf,
-                                        mut hit_pos,
-                                        mut hit_id,
-                                        mut exact_pos,
-                                        mut exact_id,
-                                        mut seen_target,
-                                    )
-                                }
-                            }
-                        }
-                        total_norm_words += 1
-                    }
-                    if bi < bn {
-                        bi += 1
-                    }
-                } else {
-                    decode_non_ascii_word(raw, start, mut bi, mut word_buf)
-                    let wlen = word_buf.len()
-                    if wlen > 0 {
-                        if wlen >= min_len && wlen <= max_len {
-                            let c0 = word_buf.byte(0)
-                            let c0_ok = if c0 < 64 {
-                                (first_lo & (1u64 << c0.to_u64())) != 0
-                            } else if c0 < 128 {
-                                (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
-                            } else {
-                                has_non_ascii_target
-                            }
-                            if c0_ok {
-                                record_body_candidate(
-                                    word_buf,
-                                    total_norm_words,
-                                    target_stems,
-                                    exact_vocab,
-                                    mut stem_buf,
-                                    mut hit_pos,
-                                    mut hit_id,
-                                    mut exact_pos,
-                                    mut exact_id,
-                                    mut seen_target,
-                                )
-                            }
-                        }
-                        total_norm_words += 1
-                    }
-                }
-            }
-        }
-    }
-
-    if prev_in_word != 0u32 {
-        skip_word_remainder(raw, mut bi)
-    }
-    while bi < bn {
+    while bi < limit {
         let start = bi
         let has_upper = false
         let has_non_ascii = false
@@ -2156,6 +1919,275 @@ priv fn scan_body_keyphrase_hits(
                 total_norm_words += 1
             }
         }
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn avx2_collect_candidates(
+    bb: [u8],
+    bn: u64,
+    first_lo: u64,
+    first_hi: u64,
+    pair_mask: u64,
+    has_len1: bool,
+    has_non_ascii_target: bool,
+    use_simd_c0: bool,
+    f0: u8,
+    f1: u8,
+    f2: u8,
+    f3: u8,
+    mut cand_pos: Vec<u64>,
+    mut cand_widx: Vec<u64>,
+    mut out_bi: u64,
+    mut out_prev_in_word: u32,
+    mut out_total_words: u64,
+) {
+    let v_128 = std.simd.u8x32.splat(128u8)
+    let v_195 = std.simd.u8x32.splat(195u8)
+    let v_32 = std.simd.u8x32.splat(32u8)
+    let v_a = std.simd.u8x32.splat(97u8)
+    let v_25 = std.simd.u8x32.splat(25u8)
+    let v_0 = std.simd.u8x32.splat(48u8)
+    let v_9 = std.simd.u8x32.splat(9u8)
+    let vf0 = std.simd.u8x32.splat(f0)
+    let vf1 = std.simd.u8x32.splat(f1)
+    let vf2 = std.simd.u8x32.splat(f2)
+    let vf3 = std.simd.u8x32.splat(f3)
+
+    let bi = out_bi
+    let prev_in_word = out_prev_in_word
+    let total_words = out_total_words
+
+    while bi + 32u64 <= bn {
+        let v = std.simd.u8x32.load_slice(bb, bi)
+        let is_non_ascii = v >= v_128
+        let vl = v | v_32
+        let is_alpha = std.simd.u8x32.wrapping_sub(vl, v_a) <= v_25
+        let is_digit = std.simd.u8x32.wrapping_sub(v, v_0) <= v_9
+        let word_mask = std.simd.boolx32.bitmask(is_alpha | is_digit | is_non_ascii)
+        let prev_word = (word_mask << 1u32) | prev_in_word
+        let starts = word_mask & (prev_word ^ 4294967295u32)
+        let m = if use_simd_c0 {
+            let c0_vec = (vl == vf0) | (vl == vf1) | (vl == vf2) | (vl == vf3) | (v == v_195)
+            starts & std.simd.boolx32.bitmask(c0_vec)
+        } else {
+            starts
+        }
+        while m != 0u32 {
+            let pos = std.u32.trailing_zeros(m)
+            m = m & (m - 1u32)
+            let abs_pos = bi + pos.to_u64()
+            let raw_c0 = bb[abs_pos]
+            if raw_c0 >= 128 {
+                if has_non_ascii_target || raw_c0 == 195u8 {
+                    let before_mask = if pos == 0u32 { 0u32 } else { starts & ((1u32 << pos) - 1u32) }
+                    cand_pos.push(abs_pos)
+                    cand_widx.push(total_words + std.u32.popcount(before_mask).to_u64())
+                }
+            } else {
+                let c0 = raw_c0 | 32u8
+                let c0_ok = if use_simd_c0 {
+                    true
+                } else if c0 < 64 {
+                    (first_lo & (1u64 << c0.to_u64())) != 0
+                } else {
+                    (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                }
+                if c0_ok {
+                    let pair_ok = if has_len1 || abs_pos + 1 >= bn {
+                        true
+                    } else {
+                        let raw_c1 = bb[abs_pos + 1]
+                        if raw_c1 >= 128 {
+                            true
+                        } else {
+                            (pair_mask & pair_bit(c0, raw_c1 | 32u8)) != 0
+                        }
+                    }
+                    if pair_ok {
+                        let before_mask = if pos == 0u32 { 0u32 } else { starts & ((1u32 << pos) - 1u32) }
+                        cand_pos.push(abs_pos)
+                        cand_widx.push(total_words + std.u32.popcount(before_mask).to_u64())
+                    }
+                }
+            }
+        }
+        total_words += std.u32.popcount(starts).to_u64()
+        prev_in_word = word_mask >> 31u32
+        bi += 32
+    }
+    out_bi = bi
+    out_prev_in_word = prev_in_word
+    out_total_words = total_words
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn scan_body_keyphrase_hits(
+    raw: str,
+    target_stems: Vec<str>,
+    exact_vocab: Vec<str>,
+) -> BodyKeyphraseScan {
+    let hit_pos: Vec<u64> = Vec.with_capacity(64)
+    let hit_id: Vec<u64> = Vec.with_capacity(64)
+    let exact_pos: Vec<u64> = Vec.with_capacity(64)
+    let exact_id: Vec<u64> = Vec.with_capacity(64)
+    let seen_target: Vec<bool> = Vec.filled(target_stems.len(), false)
+    let total_norm_words: u64 = 0
+    if (target_stems.is_empty() && exact_vocab.is_empty()) || raw.is_empty() {
+        return BodyKeyphraseScan {
+            hit_pos: move hit_pos,
+            hit_id: move hit_id,
+            exact_pos: move exact_pos,
+            exact_id: move exact_id,
+            seen_target: move seen_target,
+            total_norm_words: 0,
+        }
+    }
+    let min_len: u64 = 1000000
+    let max_len: u64 = 0
+    let first_lo: u64 = 0
+    let first_hi: u64 = 0
+    let pair_mask: u64 = 0
+    let has_len1 = false
+    let has_non_ascii_target = false
+    let u0: Vec<u8> = Vec.with_capacity(8)
+    for sw in target_stems {
+        let slen = sw.len()
+        if slen > 0 {
+            if slen < min_len {
+                min_len = slen
+            }
+            if slen + 2 > max_len {
+                max_len = slen + 2
+            }
+            let c0 = sw.byte(0)
+            if c0 < 64 {
+                first_lo = first_lo | (1u64 << c0.to_u64())
+            } else if c0 < 128 {
+                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+            } else {
+                has_non_ascii_target = true
+            }
+            if !u0.contains(c0) {
+                u0.push(c0)
+            }
+            if slen >= 2 {
+                pair_mask = pair_mask | pair_bit(c0, sw.byte(1))
+            } else {
+                has_len1 = true
+            }
+        }
+    }
+    for ew in exact_vocab {
+        let elen = ew.len()
+        if elen > 0 {
+            if elen < min_len {
+                min_len = elen
+            }
+            if elen > max_len {
+                max_len = elen
+            }
+            let c0 = ew.byte(0)
+            if c0 < 64 {
+                first_lo = first_lo | (1u64 << c0.to_u64())
+            } else if c0 < 128 {
+                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+            } else {
+                has_non_ascii_target = true
+            }
+            if !u0.contains(c0) {
+                u0.push(c0)
+            }
+            if elen >= 2 {
+                pair_mask = pair_mask | pair_bit(c0, ew.byte(1))
+            } else {
+                has_len1 = true
+            }
+        }
+    }
+
+    let use_simd_c0 = !has_non_ascii_target && !u0.is_empty() && u0.len() <= 4
+    let f0 = if use_simd_c0 { u0[0] } else { 0u8 }
+    let f1 = if use_simd_c0 && u0.len() > 1 { u0[1] } else { f0 }
+    let f2 = if use_simd_c0 && u0.len() > 2 { u0[2] } else { f0 }
+    let f3 = if use_simd_c0 && u0.len() > 3 { u0[3] } else { f0 }
+
+    let bb: [u8] = raw
+    let bn = bb.len()
+    let word_buf = ""
+    let stem_buf = ""
+    let cand_pos: Vec<u64> = Vec.with_capacity(256)
+    let cand_widx: Vec<u64> = Vec.with_capacity(256)
+    let bi: u64 = 0
+    let prev_in_word: u32 = 0u32
+
+    if bi + 32u64 <= bn {
+        avx2_collect_candidates(
+            bb,
+            bn,
+            first_lo,
+            first_hi,
+            pair_mask,
+            has_len1,
+            has_non_ascii_target,
+            use_simd_c0,
+            f0,
+            f1,
+            f2,
+            f3,
+            mut cand_pos,
+            mut cand_widx,
+            mut bi,
+            mut prev_in_word,
+            mut total_norm_words,
+        )
+        let nc = cand_pos.len()
+        for ci in 0..nc {
+            check_candidate_at(
+                raw,
+                cand_pos[ci],
+                cand_widx[ci],
+                min_len,
+                max_len,
+                target_stems,
+                exact_vocab,
+                mut word_buf,
+                mut stem_buf,
+                mut hit_pos,
+                mut hit_id,
+                mut exact_pos,
+                mut exact_id,
+                mut seen_target,
+            )
+        }
+    }
+
+    if prev_in_word != 0u32 {
+        skip_word_remainder(raw, mut bi)
+    }
+    if bi < bn {
+        scan_body_scalar_range(
+            raw,
+            mut bi,
+            bn,
+            min_len,
+            max_len,
+            first_lo,
+            first_hi,
+            has_non_ascii_target,
+            target_stems,
+            exact_vocab,
+            mut word_buf,
+            mut stem_buf,
+            mut hit_pos,
+            mut hit_id,
+            mut exact_pos,
+            mut exact_id,
+            mut seen_target,
+            mut total_norm_words,
+        )
     }
     BodyKeyphraseScan {
         hit_pos: move hit_pos,
