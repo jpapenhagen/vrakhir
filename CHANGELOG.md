@@ -2,6 +2,10 @@
 
 All notable changes to `vrakhir` are documented in this file.
 
+## [v0.2.2] - 2026-12-26
+
+- **License**: Switched project license to the standard MIT License.
+
 ## [v0.2.1] - 2026-12-26
 
 Maintenance release updating the project and release builds to Blood `v0.0.24`.
