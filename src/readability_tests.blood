@@ -178,3 +178,22 @@ test "run_readability_checks recognizes expanded Spanish connectors" {
     let trans_c = find_readability_check(checks, "readability-transition-words")
     assert trans_c is .Some(c) && c.severity == "good"
 }
+
+test "run_readability_checks ignores ultra-short catalog card fragments for sentence-level checks" {
+    let cards = ""
+    for _ in 0..30 {
+        cards.push("<p>2 bed · 1 bath</p><p>$950 / mo</p><p>North District</p>")
+    }
+    let html = "<html lang=\"en\"><body><h1>Catalog Results</h1>$cards</body></html>"
+    let doc = parse_document(html, "https://example.com/catalog")
+    let checks = run_readability_checks(doc, default_audit_options())
+
+    let trans_c = find_readability_check(checks, "readability-transition-words")
+    assert trans_c is .Some(c) && c.severity == "good"
+
+    let sent_c = find_readability_check(checks, "readability-sentence-length")
+    assert sent_c is .Some(c) && c.severity == "good"
+
+    let consec_c = find_readability_check(checks, "readability-consecutive-sentences")
+    assert consec_c is .Some(c) && c.severity == "good"
+}

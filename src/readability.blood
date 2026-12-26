@@ -772,6 +772,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
 
     let total_words: u64 = 0
     let total_syllables: u64 = 0
+    let prose_sentences: u64 = 0
     let long_sentences: u64 = 0
     let transition_sentences: u64 = 0
     let passive_sentences: u64 = 0
@@ -789,15 +790,20 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
             continue
         }
         total_words += wc
-        if wc > 20 {
-            long_sentences += 1
-        }
         for w in words {
             if lang == "es" {
                 total_syllables += count_syllables_es(w)
             } else {
                 total_syllables += count_syllables_en(w)
             }
+        }
+        // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
+        if wc < 5 {
+            continue
+        }
+        prose_sentences += 1
+        if wc > 20 {
+            long_sentences += 1
         }
         if sentence_has_transition(words, lang) {
             transition_sentences += 1
@@ -902,35 +908,46 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
         }
     }
 
-    // 2. Sentence length (> 25% of sentences exceeding 20 words)
-    let long_pct = (long_sentences * 100) / total_sentences
-    if long_sentences * 100 <= total_sentences * 25 {
+    // 2. Sentence length (> 25% of prose sentences exceeding 20 words)
+    if prose_sentences == 0 {
         results.push(make_check(
             "readability-sentence-length",
             Category.Readability,
             Severity.Good,
             "Sentence length is well balanced",
-            "$long_pct% of sentences ($long_sentences/$total_sentences) exceed 20 words (target <= 25%).",
+            "No prose sentences (>= 5 words) exceed 20 words.",
             "",
         ))
-    } else if long_sentences * 100 <= total_sentences * 40 {
-        results.push(make_check(
-            "readability-sentence-length",
-            Category.Readability,
-            Severity.Warning,
-            "Too many long sentences",
-            "$long_pct% of sentences ($long_sentences/$total_sentences) exceed 20 words (target <= 25%).",
-            "Split sentences longer than 20 words into shorter, clearer statements.",
-        ))
     } else {
-        results.push(make_check(
-            "readability-sentence-length",
-            Category.Readability,
-            Severity.Error,
-            "Excessive long sentences",
-            "$long_pct% of sentences ($long_sentences/$total_sentences) exceed 20 words (target <= 25%).",
-            "Rewrite long multi-clause sentences so at least 75% stay at 20 words or fewer.",
-        ))
+        let long_pct = (long_sentences * 100) / prose_sentences
+        if long_sentences * 100 <= prose_sentences * 25 {
+            results.push(make_check(
+                "readability-sentence-length",
+                Category.Readability,
+                Severity.Good,
+                "Sentence length is well balanced",
+                "$long_pct% of sentences ($long_sentences/$prose_sentences) exceed 20 words (target <= 25%).",
+                "",
+            ))
+        } else if long_sentences * 100 <= prose_sentences * 40 {
+            results.push(make_check(
+                "readability-sentence-length",
+                Category.Readability,
+                Severity.Warning,
+                "Too many long sentences",
+                "$long_pct% of sentences ($long_sentences/$prose_sentences) exceed 20 words (target <= 25%).",
+                "Split sentences longer than 20 words into shorter, clearer statements.",
+            ))
+        } else {
+            results.push(make_check(
+                "readability-sentence-length",
+                Category.Readability,
+                Severity.Error,
+                "Excessive long sentences",
+                "$long_pct% of sentences ($long_sentences/$prose_sentences) exceed 20 words (target <= 25%).",
+                "Rewrite long multi-clause sentences so at least 75% stay at 20 words or fewer.",
+            ))
+        }
     }
 
     // 3. Paragraph length (> 150 words)
@@ -1039,66 +1056,88 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
         ))
     }
 
-    // 6. Transition words percentage (target >= 30%)
-    let trans_pct = (transition_sentences * 100) / total_sentences
-    if transition_sentences * 100 >= total_sentences * 30 {
+    // 6. Transition words percentage (target >= 30%, requires >= 5 prose sentences)
+    if prose_sentences < 5 {
         results.push(make_check(
             "readability-transition-words",
             Category.Readability,
             Severity.Good,
-            "Strong use of transition words",
-            "$trans_pct% of sentences ($transition_sentences/$total_sentences) contain transition words (target >= 30%).",
+            "Transition check not applicable (minimal prose)",
+            "Found $prose_sentences prose sentence(s) (>= 5 words); transition-word ratio requires at least 5 prose sentences.",
             "",
         ))
-    } else if transition_sentences * 100 >= total_sentences * 20 {
-        results.push(make_check(
-            "readability-transition-words",
-            Category.Readability,
-            Severity.Warning,
-            "Low transition word usage",
-            "$trans_pct% of sentences ($transition_sentences/$total_sentences) contain transition words (target >= 30%).",
-            "Add connecting words (e.g. however, therefore, for example / sin embargo, además, por ejemplo) to improve flow.",
-        ))
     } else {
-        results.push(make_check(
-            "readability-transition-words",
-            Category.Readability,
-            Severity.Warning,
-            "Very few transition words",
-            "Only $trans_pct% of sentences ($transition_sentences/$total_sentences) contain transition words (target >= 30%).",
-            "Use transition words in at least 30% of sentences to guide readers between ideas.",
-        ))
+        let trans_pct = (transition_sentences * 100) / prose_sentences
+        if transition_sentences * 100 >= prose_sentences * 30 {
+            results.push(make_check(
+                "readability-transition-words",
+                Category.Readability,
+                Severity.Good,
+                "Strong use of transition words",
+                "$trans_pct% of sentences ($transition_sentences/$prose_sentences) contain transition words (target >= 30%).",
+                "",
+            ))
+        } else if transition_sentences * 100 >= prose_sentences * 20 {
+            results.push(make_check(
+                "readability-transition-words",
+                Category.Readability,
+                Severity.Warning,
+                "Low transition word usage",
+                "$trans_pct% of sentences ($transition_sentences/$prose_sentences) contain transition words (target >= 30%).",
+                "Add connecting words (e.g. however, therefore, for example / sin embargo, además, por ejemplo) to improve flow.",
+            ))
+        } else {
+            results.push(make_check(
+                "readability-transition-words",
+                Category.Readability,
+                Severity.Warning,
+                "Very few transition words",
+                "Only $trans_pct% of sentences ($transition_sentences/$prose_sentences) contain transition words (target >= 30%).",
+                "Use transition words in at least 30% of sentences to guide readers between ideas.",
+            ))
+        }
     }
 
     // 7. Passive voice heuristic (flag if > 10%)
-    let passive_pct = (passive_sentences * 100) / total_sentences
-    if passive_sentences * 100 <= total_sentences * 10 {
+    if prose_sentences == 0 {
         results.push(make_check(
             "readability-passive-voice",
             Category.Readability,
             Severity.Good,
             "Active voice dominates",
-            "$passive_pct% of sentences ($passive_sentences/$total_sentences) appear to use passive voice (target <= 10%).",
+            "No passive prose sentences detected.",
             "",
         ))
-    } else if passive_sentences * 100 <= total_sentences * 20 {
-        results.push(make_check(
-            "readability-passive-voice",
-            Category.Readability,
-            Severity.Warning,
-            "Elevated passive voice usage",
-            "$passive_pct% of sentences ($passive_sentences/$total_sentences) appear to use passive voice (target <= 10%).",
-            "Rewrite passive constructions into direct active voice where possible.",
-        ))
     } else {
-        results.push(make_check(
-            "readability-passive-voice",
-            Category.Readability,
-            Severity.Error,
-            "Excessive passive voice usage",
-            "$passive_pct% of sentences ($passive_sentences/$total_sentences) appear to use passive voice (target <= 10%).",
-            "Convert passive sentences to active voice so passive usage stays at 10% or below.",
-        ))
+        let passive_pct = (passive_sentences * 100) / prose_sentences
+        if passive_sentences * 100 <= prose_sentences * 10 {
+            results.push(make_check(
+                "readability-passive-voice",
+                Category.Readability,
+                Severity.Good,
+                "Active voice dominates",
+                "$passive_pct% of sentences ($passive_sentences/$prose_sentences) appear to use passive voice (target <= 10%).",
+                "",
+            ))
+        } else if passive_sentences * 100 <= prose_sentences * 20 {
+            results.push(make_check(
+                "readability-passive-voice",
+                Category.Readability,
+                Severity.Warning,
+                "Elevated passive voice usage",
+                "$passive_pct% of sentences ($passive_sentences/$prose_sentences) appear to use passive voice (target <= 10%).",
+                "Rewrite passive constructions into direct active voice where possible.",
+            ))
+        } else {
+            results.push(make_check(
+                "readability-passive-voice",
+                Category.Readability,
+                Severity.Error,
+                "Excessive passive voice usage",
+                "$passive_pct% of sentences ($passive_sentences/$prose_sentences) appear to use passive voice (target <= 10%).",
+                "Convert passive sentences to active voice so passive usage stays at 10% or below.",
+            ))
+        }
     }
 
     results
