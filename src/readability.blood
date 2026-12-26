@@ -41,119 +41,148 @@ priv fn is_digit_cp(c: u32) -> bool {
     c >= 48 && c <= 57
 }
 
-priv fn to_unicode_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for c in s.chars() {
-        push_utf8_cp(mut out, lower_codepoint(c))
+priv fn flush_word_scratch(buf: std.bytes.Bytes, has_letter: bool, mut words: Vec<str>) {
+    if !has_letter || buf.is_empty() {
+        return
     }
-    out.to_str() catch { std.Malformed { .. } => s.clone() }
+    let wb = buf.view_of()
+    let wn = wb.len()
+    let ws: u64 = 0
+    while ws < wn && (wb[ws] == 39 || wb[ws] == 45) {
+        ws += 1
+    }
+    let we = wn
+    while we > ws && (wb[we - 1] == 39 || wb[we - 1] == 45) {
+        we -= 1
+    }
+    if we > ws {
+        words.push(std.text.from_utf8_lossy(wb[ws..we]))
+    }
 }
 
-priv fn extract_words(text: str) -> Vec<str> {
-    let words: Vec<str> = []
-    let buf = std.bytes.Bytes.new()
+priv fn extract_words_range_into(
+    text: str,
+    from: u64,
+    to: u64,
+    mut words: Vec<str>,
+    mut buf: std.bytes.Bytes,
+) {
+    words.clear()
+    buf.clear()
+    let tb: [u8] = text
     let has_letter = false
-    for c in text.chars() {
-        let lc = lower_codepoint(c)
-        if is_letter_cp(lc) {
-            push_utf8_cp(mut buf, lc)
-            has_letter = true
-        } else if is_digit_cp(lc) {
-            push_utf8_cp(mut buf, lc)
-        } else if (lc == 39 || lc == 45) && !buf.is_empty() {
-            // Keep apostrophes/hyphens inside words only if we already started a word
-            push_utf8_cp(mut buf, lc)
-        } else {
-            if !buf.is_empty() {
-                if has_letter {
-                    let maybe_w: Option<str> = try buf.to_str()
-                    if maybe_w is .Some(w) {
-                        let cleaned = trim_word_edges(w)
-                        if !cleaned.is_empty() {
-                            words.push(move cleaned)
-                        }
-                    }
-                }
+    let i = from
+    while i < to {
+        let b = tb[i]
+        if b < 128 {
+            if b >= 97 && b <= 122 {
+                buf.push_byte(b)
+                has_letter = true
+            } else if b >= 65 && b <= 90 {
+                buf.push_byte(b + 32)
+                has_letter = true
+            } else if b >= 48 && b <= 57 {
+                buf.push_byte(b)
+            } else if (b == 39 || b == 45) && !buf.is_empty() {
+                buf.push_byte(b)
+            } else if !buf.is_empty() {
+                flush_word_scratch(buf, has_letter, mut words)
                 buf.clear()
                 has_letter = false
             }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(text, i)
+            let lc = lower_codepoint(dec.c)
+            if is_letter_cp(lc) {
+                push_utf8_cp(mut buf, lc)
+                has_letter = true
+            } else if is_digit_cp(lc) {
+                push_utf8_cp(mut buf, lc)
+            } else if !buf.is_empty() {
+                flush_word_scratch(buf, has_letter, mut words)
+                buf.clear()
+                has_letter = false
+            }
+            i += if dec.len > 0 { dec.len } else { 1 }
         }
     }
     if !buf.is_empty() && has_letter {
-        let maybe_w: Option<str> = try buf.to_str()
-        if maybe_w is .Some(w) {
-            let cleaned = trim_word_edges(w)
-            if !cleaned.is_empty() {
-                words.push(move cleaned)
+        flush_word_scratch(buf, has_letter, mut words)
+        buf.clear()
+    }
+}
+
+priv fn is_dotted_or_single_initial_bytes(low: [u8]) -> bool {
+    let n = low.len()
+    if n == 0 {
+        return false
+    }
+    if n == 1 {
+        return low[0] >= 97 && low[0] <= 122
+    }
+    let dots: u64 = 0
+    let seg_len: u64 = 0
+    for i in 0..n {
+        let b = low[i]
+        if b == 46 {
+            if seg_len == 0 || seg_len > 2 {
+                return false
             }
+            dots += 1
+            seg_len = 0
+        } else if b >= 97 && b <= 122 {
+            seg_len += 1
+            if seg_len > 2 {
+                return false
+            }
+        } else {
+            return false
         }
     }
-    words
+    dots >= 1 && seg_len >= 1 && seg_len <= 2
 }
 
-priv fn trim_word_edges(w: str) -> str {
-    let n = w.len()
-    let start: u64 = 0
-    while start < n && (w.byte(start) == 39 || w.byte(start) == 45) {
-        start += 1
-    }
-    let end = n
-    while end > start && (w.byte(end - 1) == 39 || w.byte(end - 1) == 45) {
-        end -= 1
-    }
-    if start >= end {
-        ""
-    } else {
-        w[start..end].clone()
-    }
-}
-
-priv fn strip_token_prefix_punct(tok: str) -> str {
-    let n = tok.len()
-    let start: u64 = 0
-    while start < n {
-        let b = tok.byte(start)
+priv fn is_common_abbrev_range(text: str, from: u64, to: u64, mut scratch: std.bytes.Bytes) -> bool {
+    let tb: [u8] = text
+    let start = from
+    while start < to {
+        let b = tb[start]
         if b == 40 || b == 91 || b == 34 || b == 39 {
             start += 1
         } else {
             break
         }
     }
-    tok[start..n].clone()
-}
-
-priv fn is_dotted_or_single_initial(tok: str) -> bool {
-    let low = to_unicode_lower(strip_token_prefix_punct(tok))
-    if low.len() == 1 {
-        let b = low.byte(0)
-        return b >= 97 && b <= 122
-    }
-    if !low.contains(".") {
+    if start >= to {
         return false
     }
-    let parts = low.split(".")
-    if parts.len() < 2 {
-        return false
-    }
-    for p in parts {
-        if p.is_empty() || p.len() > 2 {
-            return false
-        }
-        for i in 0..p.len() {
-            let b = p.byte(i)
-            if b < 97 || b > 122 {
-                return false
+    scratch.clear()
+    let i = start
+    while i < to {
+        let b = tb[i]
+        if b < 128 {
+            if b >= 65 && b <= 90 {
+                scratch.push_byte(b + 32)
+            } else {
+                scratch.push_byte(b)
             }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(text, i)
+            push_utf8_cp(mut scratch, lower_codepoint(dec.c))
+            i += if dec.len > 0 { dec.len } else { 1 }
         }
     }
-    true
-}
-
-priv fn is_common_abbrev(token: str) -> bool {
-    let low = to_unicode_lower(strip_token_prefix_punct(token))
-    if is_dotted_or_single_initial(low) {
+    let lb = scratch.view_of()
+    if is_dotted_or_single_initial_bytes(lb) {
         return true
     }
+    let n = lb.len()
+    if n < 2 || n > 5 {
+        return false
+    }
+    let low = std.text.from_utf8_lossy(lb)
     low == "mr"
         || low == "mrs"
         || low == "ms"
@@ -192,114 +221,47 @@ priv fn is_common_abbrev(token: str) -> bool {
         || low == "núm"
 }
 
-priv fn is_lowercase_start(text: str, pos: u64) -> bool {
-    if pos >= text.len() {
+priv fn is_lowercase_start_bytes(tb: [u8], pos: u64) -> bool {
+    let n = tb.len()
+    if pos >= n {
         return false
     }
-    let b = text.byte(pos)
+    let b = tb[pos]
     if b >= 97 && b <= 122 {
         return true
     }
     // Common UTF-8 Spanish lowercase accented letters (0xC3 0xA0..0xBF)
-    if b == 195 && pos + 1 < text.len() {
-        let b2 = text.byte(pos + 1)
+    if b == 195 && pos + 1 < n {
+        let b2 = tb[pos + 1]
         return b2 >= 160 && b2 <= 191
     }
     false
 }
 
-priv fn split_text_sentences(text: str, mut out: Vec<str>) {
-    let n = text.len()
-    let start: u64 = 0
-    let i: u64 = 0
-    while i < n {
-        let b = text.byte(i)
-        if b == 46 || b == 33 || b == 63 {
-            let is_boundary = false
-            if b == 33 || b == 63 {
-                is_boundary = true
-            } else if i + 1 < n && text.byte(i + 1) == 46 {
-                // Ellipsis ("..."): do not split if followed by lowercase continuation
-                let dot_end = i
-                while dot_end < n && text.byte(dot_end) == 46 {
-                    dot_end += 1
-                }
-                let next_non_space = dot_end
-                while next_non_space < n && is_ascii_space(text.byte(next_non_space)) {
-                    next_non_space += 1
-                }
-                if next_non_space < n && is_lowercase_start(text, next_non_space) {
-                    i = dot_end
-                    continue
-                }
-                is_boundary = true
-            } else {
-                // Period: avoid splitting decimals (e.g. 3.14) or common abbreviations (e.g. Dr., D.S., Bs.)
-                let prev_digit = i > start && text.byte(i - 1) >= 48 && text.byte(i - 1) <= 57
-                let next_digit = i + 1 < n && text.byte(i + 1) >= 48 && text.byte(i + 1) <= 57
-                if !(prev_digit && next_digit) {
-                    let next_ok = i + 1 == n
-                        || is_ascii_space(text.byte(i + 1))
-                        || text.byte(i + 1) == 34
-                        || text.byte(i + 1) == 39
-                        || text.byte(i + 1) == 41
-                        || text.byte(i + 1) == 93
-                    if next_ok {
-                        // Extract word immediately before period
-                        let wstart = i
-                        while wstart > start && !is_ascii_space(text.byte(wstart - 1)) {
-                            wstart -= 1
-                        }
-                        let prev_tok = text[wstart..i].clone()
-                        if !is_common_abbrev(prev_tok) {
-                            is_boundary = true
-                        }
-                    }
-                }
-            }
-
-            if is_boundary {
-                let end = i + 1
-                while end < n && (text.byte(end) == 46 || text.byte(end) == 33 || text.byte(end) == 63 || text.byte(end) == 34 || text.byte(end) == 39 || text.byte(end) == 41) {
-                    end += 1
-                }
-                let seg = normalize_whitespace(text[start..end].clone())
-                if !seg.is_empty() && !extract_words(seg).is_empty() {
-                    out.push(move seg)
-                }
-                start = end
-                i = end
-                continue
-            }
-        }
-        i += 1
+priv fn detect_lang_word_score(buf: std.bytes.Bytes, has_letter: bool, mut es_score: u64, mut en_score: u64) {
+    if !has_letter || buf.is_empty() {
+        return
     }
-    if start < n {
-        let tail = normalize_whitespace(text[start..n].clone())
-        if !tail.is_empty() && !extract_words(tail).is_empty() {
-            out.push(move tail)
-        }
+    let wb = buf.view_of()
+    let wn = wb.len()
+    let ws: u64 = 0
+    while ws < wn && (wb[ws] == 39 || wb[ws] == 45) {
+        ws += 1
     }
-}
-
-priv fn collect_sentence_groups(doc: HtmlDocument) -> Vec<Vec<str>> {
-    let groups: Vec<Vec<str>> = []
-    if !doc.paragraphs.is_empty() {
-        for p in doc.paragraphs {
-            let sents: Vec<str> = []
-            split_text_sentences(p, mut sents)
-            if !sents.is_empty() {
-                groups.push(move sents)
-            }
-        }
-    } else if !doc.body_text.is_empty() {
-        let sents: Vec<str> = []
-        split_text_sentences(doc.body_text, mut sents)
-        if !sents.is_empty() {
-            groups.push(move sents)
-        }
+    let we = wn
+    while we > ws && (wb[we - 1] == 39 || wb[we - 1] == 45) {
+        we -= 1
     }
-    groups
+    let wlen = we - ws
+    if wlen < 2 || wlen > 8 {
+        return
+    }
+    let w = std.text.from_utf8_lossy(wb[ws..we])
+    if w == "el" || w == "la" || w == "los" || w == "las" || w == "de" || w == "del" || w == "que" || w == "por" || w == "para" || w == "con" || w == "una" || w == "como" || w == "pero" || w == "más" || w == "también" || w == "sobre" || w == "entre" || w == "está" || w == "son" {
+        es_score += 1
+    } else if w == "the" || w == "and" || w == "of" || w == "to" || w == "in" || w == "is" || w == "that" || w == "for" || w == "with" || w == "are" || w == "this" || w == "from" || w == "your" || w == "which" || w == "have" || w == "not" {
+        en_score += 1
+    }
 }
 
 pub fn detect_language(doc: HtmlDocument, opts: AuditOptions) -> str {
@@ -320,27 +282,59 @@ pub fn detect_language(doc: HtmlDocument, opts: AuditOptions) -> str {
     }
 
     let sample = if !doc.body_text.is_empty() {
-        doc.body_text.clone()
+        doc.body_text
     } else {
-        doc.title.clone()
+        doc.title
     }
+    let sb: [u8] = sample
+    let n = sb.len()
 
     let es_score: u64 = 0
     let en_score: u64 = 0
-
-    for c in sample.chars() {
-        if c == 225 || c == 233 || c == 237 || c == 243 || c == 250 || c == 241 || c == 191 || c == 161 {
-            es_score += 2
+    let buf = std.bytes.Bytes.with_capacity(32)
+    let has_letter = false
+    let i: u64 = 0
+    while i < n {
+        let b = sb[i]
+        if b < 128 {
+            if b >= 97 && b <= 122 {
+                buf.push_byte(b)
+                has_letter = true
+            } else if b >= 65 && b <= 90 {
+                buf.push_byte(b + 32)
+                has_letter = true
+            } else if b >= 48 && b <= 57 {
+                buf.push_byte(b)
+            } else if (b == 39 || b == 45) && !buf.is_empty() {
+                buf.push_byte(b)
+            } else if !buf.is_empty() {
+                detect_lang_word_score(buf, has_letter, mut es_score, mut en_score)
+                buf.clear()
+                has_letter = false
+            }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(sample, i)
+            let c = dec.c
+            if c == 225 || c == 233 || c == 237 || c == 243 || c == 250 || c == 241 || c == 191 || c == 161 {
+                es_score += 2
+            }
+            let lc = lower_codepoint(c)
+            if is_letter_cp(lc) {
+                push_utf8_cp(mut buf, lc)
+                has_letter = true
+            } else if is_digit_cp(lc) {
+                push_utf8_cp(mut buf, lc)
+            } else if !buf.is_empty() {
+                detect_lang_word_score(buf, has_letter, mut es_score, mut en_score)
+                buf.clear()
+                has_letter = false
+            }
+            i += if dec.len > 0 { dec.len } else { 1 }
         }
     }
-
-    let words = extract_words(sample)
-    for w in words {
-        if w == "el" || w == "la" || w == "los" || w == "las" || w == "de" || w == "del" || w == "que" || w == "por" || w == "para" || w == "con" || w == "una" || w == "como" || w == "pero" || w == "más" || w == "también" || w == "sobre" || w == "entre" || w == "está" || w == "son" {
-            es_score += 1
-        } else if w == "the" || w == "and" || w == "of" || w == "to" || w == "in" || w == "is" || w == "that" || w == "for" || w == "with" || w == "are" || w == "this" || w == "from" || w == "your" || w == "which" || w == "have" || w == "not" {
-            en_score += 1
-        }
+    if !buf.is_empty() && has_letter {
+        detect_lang_word_score(buf, has_letter, mut es_score, mut en_score)
     }
 
     if es_score > en_score {
@@ -355,45 +349,49 @@ priv fn is_en_vowel(b: u8) -> bool {
 }
 
 priv fn count_syllables_en(word: str) -> u64 {
-    let low = to_ascii_lower(word)
-    let letters = std.bytes.Bytes.with_capacity(low.len())
-    for i in 0..low.len() {
-        let b = low.byte(i)
+    let wb: [u8] = word
+    let wn = wb.len()
+    let letter_count: u64 = 0
+    let count: u64 = 0
+    let prev_vowel = false
+    let last3: u8 = 0
+    let last2: u8 = 0
+    let last1: u8 = 0
+
+    for i in 0..wn {
+        let raw = wb[i]
+        let b = if raw >= 65 && raw <= 90 { raw + 32 } else { raw }
         if b >= 97 && b <= 122 {
-            letters.push_byte(b)
+            letter_count += 1
+            last3 = last2
+            last2 = last1
+            last1 = b
+            let v = is_en_vowel(b)
+            if v && !prev_vowel {
+                count += 1
+            }
+            prev_vowel = v
         }
     }
-    let clean = letters.to_str() catch { std.Malformed { .. } => low.clone() }
-    let n = clean.len()
-    if n == 0 {
+
+    if letter_count == 0 {
         return 0
     }
-    if n <= 3 {
+    if letter_count <= 3 {
         return 1
     }
 
-    let count: u64 = 0
-    let prev_vowel = false
-    for i in 0..n {
-        let v = is_en_vowel(clean.byte(i))
-        if v && !prev_vowel {
-            count += 1
-        }
-        prev_vowel = v
-    }
-
     // Silent trailing 'e' (unless consonant + "le" like "table", or "ee"/"ye")
-    if clean.ends_with("e") && !clean.ends_with("ee") && !clean.ends_with("ye") {
-        let keep_le = clean.ends_with("le") && n >= 3 && !is_en_vowel(clean.byte(n - 3))
+    if last1 == 101 && last2 != 101 && last2 != 121 {
+        let keep_le = last2 == 108 && letter_count >= 3 && !is_en_vowel(last3)
         if !keep_le && count > 1 {
             count -= 1
         }
     }
 
     // Silent trailing "ed" unless preceded by 't' or 'd'
-    if clean.ends_with("ed") && n >= 4 {
-        let prev = clean.byte(n - 3)
-        if prev != 116 && prev != 100 && !is_en_vowel(prev) && count > 1 {
+    if last1 == 100 && last2 == 101 && letter_count >= 4 {
+        if last3 != 116 && last3 != 100 && !is_en_vowel(last3) && count > 1 {
             count -= 1
         }
     }
@@ -419,12 +417,27 @@ priv fn is_es_vowel(c: u32) -> bool {
     is_es_strong_vowel(c) || is_es_weak_vowel(c)
 }
 
-priv fn count_syllables_es(word: str) -> u64 {
-    let low = to_unicode_lower(word)
-    let cps: Vec<u32> = []
-    for c in low.chars() {
-        if is_letter_cp(c) {
-            cps.push(c.to_u64().to_u32())
+priv fn count_syllables_es_buf(word: str, mut cps: Vec<u32>) -> u64 {
+    cps.clear()
+    let wb: [u8] = word
+    let wn = wb.len()
+    let pos: u64 = 0
+    while pos < wn {
+        let b = wb[pos]
+        if b < 128 {
+            if b >= 97 && b <= 122 {
+                cps.push(b.to_u32())
+            } else if b >= 65 && b <= 90 {
+                cps.push((b + 32).to_u32())
+            }
+            pos += 1
+        } else {
+            let dec = std.text.decode_char(word, pos)
+            let lc = lower_codepoint(dec.c)
+            if is_letter_cp(lc) {
+                cps.push(lc)
+            }
+            pos += if dec.len > 0 { dec.len } else { 1 }
         }
     }
     let n = cps.len()
@@ -458,7 +471,6 @@ priv fn count_syllables_es(word: str) -> u64 {
                 if is_es_strong_vowel(cur) && is_es_strong_vowel(next) {
                     break
                 }
-                // Stressed weak vowel + anything or anything + stressed weak vowel is already strong above
                 i += 1
                 cur = next
             }
@@ -470,6 +482,105 @@ priv fn count_syllables_es(word: str) -> u64 {
         1
     } else {
         count
+    }
+}
+
+priv fn count_syllables_es(word: str) -> u64 {
+    let cps: Vec<u32> = Vec.with_capacity(16)
+    count_syllables_es_buf(word, mut cps)
+}
+
+priv fn has_any_word_range(text: str, from: u64, to: u64) -> bool {
+    let tb: [u8] = text
+    let i = from
+    while i < to {
+        let b = tb[i]
+        if b < 128 {
+            if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+                return true
+            }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(text, i)
+            if is_letter_cp(lower_codepoint(dec.c)) {
+                return true
+            }
+            i += if dec.len > 0 { dec.len } else { 1 }
+        }
+    }
+    false
+}
+
+priv fn split_text_sentences(text: str, mut out: Vec<str>) {
+    let tb: [u8] = text
+    let n = tb.len()
+    let abbrev_scratch = std.bytes.Bytes.with_capacity(16)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = tb[i]
+        if b == 46 || b == 33 || b == 63 {
+            let is_boundary = false
+            if b == 33 || b == 63 {
+                is_boundary = true
+            } else if i + 1 < n && tb[i + 1] == 46 {
+                let dot_end = i
+                while dot_end < n && tb[dot_end] == 46 {
+                    dot_end += 1
+                }
+                let next_non_space = dot_end
+                while next_non_space < n && is_ascii_space(tb[next_non_space]) {
+                    next_non_space += 1
+                }
+                if next_non_space < n && is_lowercase_start_bytes(tb, next_non_space) {
+                    i = dot_end
+                    continue
+                }
+                is_boundary = true
+            } else {
+                let prev_digit = i > start && tb[i - 1] >= 48 && tb[i - 1] <= 57
+                let next_digit = i + 1 < n && tb[i + 1] >= 48 && tb[i + 1] <= 57
+                if !(prev_digit && next_digit) {
+                    let next_ok = i + 1 == n
+                        || is_ascii_space(tb[i + 1])
+                        || tb[i + 1] == 34
+                        || tb[i + 1] == 39
+                        || tb[i + 1] == 41
+                        || tb[i + 1] == 93
+                    if next_ok {
+                        let wstart = i
+                        while wstart > start && !is_ascii_space(tb[wstart - 1]) {
+                            wstart -= 1
+                        }
+                        if !is_common_abbrev_range(text, wstart, i, mut abbrev_scratch) {
+                            is_boundary = true
+                        }
+                    }
+                }
+            }
+            if is_boundary {
+                let end = i + 1
+                while end < n && (tb[end] == 46 || tb[end] == 33 || tb[end] == 63 || tb[end] == 34 || tb[end] == 39 || tb[end] == 41) {
+                    end += 1
+                }
+                if has_any_word_range(text, start, end) {
+                    let seg = normalize_whitespace(text[start..end].clone())
+                    if !seg.is_empty() {
+                        out.push(move seg)
+                    }
+                }
+                start = end
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    if start < n && has_any_word_range(text, start, n) {
+        let tail = normalize_whitespace(text[start..n].clone())
+        if !tail.is_empty() {
+            out.push(move tail)
+        }
     }
 }
 
@@ -485,6 +596,10 @@ priv fn format_score_int(val: f64) -> str {
 }
 
 priv fn is_en_transition_word(w: str) -> bool {
+    let n = w.len()
+    if n < 3 || n > 12 {
+        return false
+    }
     w == "however"
         || w == "therefore"
         || w == "moreover"
@@ -529,30 +644,75 @@ priv fn is_en_transition_word(w: str) -> bool {
         || w == "overall"
 }
 
-priv fn has_en_transition_phrase(padded_lower: str) -> bool {
-    padded_lower.contains(" for example ")
-        || padded_lower.contains(" for instance ")
-        || padded_lower.contains(" in addition ")
-        || padded_lower.contains(" in contrast ")
-        || padded_lower.contains(" on the other hand ")
-        || padded_lower.contains(" as a result ")
-        || padded_lower.contains(" in conclusion ")
-        || padded_lower.contains(" in summary ")
-        || padded_lower.contains(" in particular ")
-        || padded_lower.contains(" above all ")
-        || padded_lower.contains(" at the same time ")
-        || padded_lower.contains(" even though ")
-        || padded_lower.contains(" in other words ")
-        || padded_lower.contains(" such as ")
-        || padded_lower.contains(" due to ")
-        || padded_lower.contains(" as well as ")
-        || padded_lower.contains(" in fact ")
-        || padded_lower.contains(" of course ")
-        || padded_lower.contains(" so that ")
-        || padded_lower.contains(" first of all ")
+priv fn has_en_transition_phrase_words(words: Vec<str>) -> bool {
+    let n = words.len()
+    if n < 2 {
+        return false
+    }
+    for i in 0..(n - 1) {
+        let w0 = words[i]
+        let w1 = words[i + 1]
+        if w0 == "for" {
+            if w1 == "example" || w1 == "instance" {
+                return true
+            }
+        } else if w0 == "in" {
+            if w1 == "addition" || w1 == "contrast" || w1 == "conclusion" || w1 == "summary" || w1 == "particular" || w1 == "fact" {
+                return true
+            }
+            if i + 2 < n && w1 == "other" && words[i + 2] == "words" {
+                return true
+            }
+        } else if w0 == "as" {
+            if i + 2 < n && ((w1 == "a" && words[i + 2] == "result") || (w1 == "well" && words[i + 2] == "as")) {
+                return true
+            }
+        } else if w0 == "on" {
+            if i + 3 < n && w1 == "the" && words[i + 2] == "other" && words[i + 3] == "hand" {
+                return true
+            }
+        } else if w0 == "at" {
+            if i + 3 < n && w1 == "the" && words[i + 2] == "same" && words[i + 3] == "time" {
+                return true
+            }
+        } else if w0 == "above" {
+            if w1 == "all" {
+                return true
+            }
+        } else if w0 == "even" {
+            if w1 == "though" {
+                return true
+            }
+        } else if w0 == "such" {
+            if w1 == "as" {
+                return true
+            }
+        } else if w0 == "due" {
+            if w1 == "to" {
+                return true
+            }
+        } else if w0 == "of" {
+            if w1 == "course" {
+                return true
+            }
+        } else if w0 == "so" {
+            if w1 == "that" {
+                return true
+            }
+        } else if w0 == "first" {
+            if i + 2 < n && w1 == "of" && words[i + 2] == "all" {
+                return true
+            }
+        }
+    }
+    false
 }
 
 priv fn is_es_transition_word(w: str) -> bool {
+    let n = w.len()
+    if n < 2 || n > 16 {
+        return false
+    }
     w == "además"
         || w == "ademas"
         || w == "asimismo"
@@ -591,65 +751,118 @@ priv fn is_es_transition_word(w: str) -> bool {
         || w == "efectivamente"
 }
 
-priv fn has_es_transition_phrase(padded_lower: str) -> bool {
-    padded_lower.contains(" sin embargo ")
-        || padded_lower.contains(" por eso ")
-        || padded_lower.contains(" por lo tanto ")
-        || padded_lower.contains(" no obstante ")
-        || padded_lower.contains(" por ejemplo ")
-        || padded_lower.contains(" en cambio ")
-        || padded_lower.contains(" en consecuencia ")
-        || padded_lower.contains(" por consiguiente ")
-        || padded_lower.contains(" es decir ")
-        || padded_lower.contains(" o sea ")
-        || padded_lower.contains(" en resumen ")
-        || padded_lower.contains(" en conclusión ")
-        || padded_lower.contains(" ya que ")
-        || padded_lower.contains(" puesto que ")
-        || padded_lower.contains(" mientras tanto ")
-        || padded_lower.contains(" así que ")
-        || padded_lower.contains(" de hecho ")
-        || padded_lower.contains(" en realidad ")
-        || padded_lower.contains(" por otro lado ")
-        || padded_lower.contains(" por otra parte ")
-        || padded_lower.contains(" a pesar de ")
-        || padded_lower.contains(" gracias a ")
-        || padded_lower.contains(" debido a ")
-        || padded_lower.contains(" en primer lugar ")
-        || padded_lower.contains(" en segundo lugar ")
-        || padded_lower.contains(" sobre todo ")
-        || padded_lower.contains(" en particular ")
-        || padded_lower.contains(" de este modo ")
-        || padded_lower.contains(" de igual manera ")
+priv fn has_es_transition_phrase_words(words: Vec<str>) -> bool {
+    let n = words.len()
+    if n < 2 {
+        return false
+    }
+    for i in 0..(n - 1) {
+        let w0 = words[i]
+        let w1 = words[i + 1]
+        if w0 == "por" {
+            if w1 == "eso" || w1 == "ejemplo" || w1 == "consiguiente" {
+                return true
+            }
+            if i + 2 < n {
+                let w2 = words[i + 2]
+                if (w1 == "lo" && w2 == "tanto")
+                    || (w1 == "otro" && w2 == "lado")
+                    || (w1 == "otra" && w2 == "parte")
+                {
+                    return true
+                }
+            }
+        } else if w0 == "en" {
+            if w1 == "cambio" || w1 == "consecuencia" || w1 == "resumen" || w1 == "conclusión" || w1 == "realidad" || w1 == "particular" {
+                return true
+            }
+            if i + 2 < n && (w1 == "primer" || w1 == "segundo") && words[i + 2] == "lugar" {
+                return true
+            }
+        } else if w0 == "de" {
+            if w1 == "hecho" {
+                return true
+            }
+            if i + 2 < n && ((w1 == "este" && words[i + 2] == "modo") || (w1 == "igual" && words[i + 2] == "manera")) {
+                return true
+            }
+        } else if w0 == "sin" {
+            if w1 == "embargo" {
+                return true
+            }
+        } else if w0 == "no" {
+            if w1 == "obstante" {
+                return true
+            }
+        } else if w0 == "es" {
+            if w1 == "decir" {
+                return true
+            }
+        } else if w0 == "o" {
+            if w1 == "sea" {
+                return true
+            }
+        } else if w0 == "ya" {
+            if w1 == "que" {
+                return true
+            }
+        } else if w0 == "puesto" {
+            if w1 == "que" {
+                return true
+            }
+        } else if w0 == "mientras" {
+            if w1 == "tanto" {
+                return true
+            }
+        } else if w0 == "así" {
+            if w1 == "que" {
+                return true
+            }
+        } else if w0 == "a" {
+            if i + 2 < n && w1 == "pesar" && words[i + 2] == "de" {
+                return true
+            }
+        } else if w0 == "gracias" {
+            if w1 == "a" {
+                return true
+            }
+        } else if w0 == "debido" {
+            if w1 == "a" {
+                return true
+            }
+        } else if w0 == "sobre" {
+            if w1 == "todo" {
+                return true
+            }
+        }
+    }
+    false
 }
 
-priv fn sentence_has_transition(words: Vec<str>, lang: str) -> bool {
-    let joined = std.text.join(words, " ")
-    let padded = " $joined "
-    if lang == "es" {
-        if has_es_transition_phrase(padded) {
-            return true
-        }
-        for w in words {
-            if is_es_transition_word(w) {
+priv fn sentence_has_transition(words: Vec<str>, lang_is_es: bool) -> bool {
+    let n = words.len()
+    if lang_is_es {
+        for i in 0..n {
+            if is_es_transition_word(words[i]) {
                 return true
             }
         }
-        false
+        has_es_transition_phrase_words(words)
     } else {
-        if has_en_transition_phrase(padded) {
-            return true
-        }
-        for w in words {
-            if is_en_transition_word(w) {
+        for i in 0..n {
+            if is_en_transition_word(words[i]) {
                 return true
             }
         }
-        false
+        has_en_transition_phrase_words(words)
     }
 }
 
 priv fn is_en_be_aux(w: str) -> bool {
+    let n = w.len()
+    if n < 2 || n > 5 {
+        return false
+    }
     w == "am" || w == "is" || w == "are" || w == "was" || w == "were" || w == "be" || w == "been" || w == "being"
 }
 
@@ -732,19 +945,22 @@ priv fn is_en_irregular_participle(w: str) -> bool {
 }
 
 priv fn is_en_participle(w: str) -> bool {
-    if is_en_irregular_participle(w) {
-        return true
-    }
-    if w.len() >= 4 && w.ends_with("ed") {
+    let b: [u8] = w
+    let n = b.len()
+    if n >= 4 && b[n - 2] == 101 && b[n - 1] == 100 {
         if w == "need" || w == "seed" || w == "feed" || w == "bleed" || w == "speed" || w == "weed" || w == "indeed" || w == "hundred" || w == "naked" || w == "wicked" {
             return false
         }
         return true
     }
-    false
+    is_en_irregular_participle(w)
 }
 
 priv fn is_es_ser_aux(w: str) -> bool {
+    let n = w.len()
+    if n < 2 || n > 7 {
+        return false
+    }
     w == "es"
         || w == "son"
         || w == "fue"
@@ -825,12 +1041,12 @@ priv fn is_es_se_passive_verb(w: str) -> bool {
         || w == "produce" || w == "producen"
 }
 
-priv fn sentence_is_passive(words: Vec<str>, lang: str) -> bool {
+priv fn sentence_is_passive(words: Vec<str>, lang_is_es: bool) -> bool {
     let n = words.len()
     if n < 2 {
         return false
     }
-    if lang == "es" {
+    if lang_is_es {
         for i in 0..(n - 1) {
             let w = words[i]
             if is_es_ser_aux(w) {
@@ -865,16 +1081,228 @@ priv fn sentence_is_passive(words: Vec<str>, lang: str) -> bool {
     }
 }
 
-pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
-    let results: Vec<CheckResult> = []
-    let lang = detect_language(doc, opts)
-    let sentence_groups = collect_sentence_groups(doc)
-    let total_sentences: u64 = 0
-    for g in sentence_groups {
-        total_sentences += g.len()
+priv struct ReadabilityAccum {
+    total_sentences: u64,
+    total_words: u64,
+    total_syllables: u64,
+    prose_words: u64,
+    prose_syllables: u64,
+    prose_sentences: u64,
+    long_sentences: u64,
+    transition_sentences: u64,
+    passive_sentences: u64,
+    consecutive_runs: u64,
+    max_consecutive_run: u64,
+    repeated_word: str,
+}
+
+priv fn process_sentence_words(
+    words: Vec<str>,
+    lang_is_es: bool,
+    mut cps: Vec<u32>,
+    mut acc: ReadabilityAccum,
+    mut prev_first_word: str,
+    mut current_run: u64,
+) {
+    let wc = words.len()
+    if wc == 0 {
+        return
+    }
+    acc.total_sentences += 1
+    let sent_syllables: u64 = 0
+    if lang_is_es {
+        for i in 0..wc {
+            sent_syllables += count_syllables_es_buf(words[i], mut cps)
+        }
+    } else {
+        for i in 0..wc {
+            sent_syllables += count_syllables_en(words[i])
+        }
+    }
+    acc.total_words += wc
+    acc.total_syllables += sent_syllables
+    // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
+    if wc < 5 {
+        prev_first_word = ""
+        current_run = 0
+        return
+    }
+    acc.prose_sentences += 1
+    acc.prose_words += wc
+    acc.prose_syllables += sent_syllables
+    if wc > 20 {
+        acc.long_sentences += 1
+    }
+    if sentence_has_transition(words, lang_is_es) {
+        acc.transition_sentences += 1
+    }
+    if sentence_is_passive(words, lang_is_es) {
+        acc.passive_sentences += 1
     }
 
-    if total_sentences == 0 {
+    let first = words[0]
+    if first == prev_first_word {
+        current_run += 1
+        if current_run == 3 {
+            acc.consecutive_runs += 1
+            acc.repeated_word = first.clone()
+        }
+        if current_run > acc.max_consecutive_run {
+            acc.max_consecutive_run = current_run
+        }
+    } else {
+        prev_first_word = first.clone()
+        current_run = 1
+    }
+}
+
+priv fn scan_block_sentences(
+    text: str,
+    lang_is_es: bool,
+    mut words_buf: Vec<str>,
+    mut word_scratch: std.bytes.Bytes,
+    mut abbrev_scratch: std.bytes.Bytes,
+    mut cps: Vec<u32>,
+    mut acc: ReadabilityAccum,
+) {
+    let tb: [u8] = text
+    let n = tb.len()
+    let prev_first_word = ""
+    let current_run: u64 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = tb[i]
+        if b == 46 || b == 33 || b == 63 {
+            let is_boundary = false
+            if b == 33 || b == 63 {
+                is_boundary = true
+            } else if i + 1 < n && tb[i + 1] == 46 {
+                // Ellipsis ("..."): do not split if followed by lowercase continuation
+                let dot_end = i
+                while dot_end < n && tb[dot_end] == 46 {
+                    dot_end += 1
+                }
+                let next_non_space = dot_end
+                while next_non_space < n && is_ascii_space(tb[next_non_space]) {
+                    next_non_space += 1
+                }
+                if next_non_space < n && is_lowercase_start_bytes(tb, next_non_space) {
+                    i = dot_end
+                    continue
+                }
+                is_boundary = true
+            } else {
+                // Period: avoid splitting decimals (e.g. 3.14) or common abbreviations (e.g. Dr., D.S., Bs.)
+                let prev_digit = i > start && tb[i - 1] >= 48 && tb[i - 1] <= 57
+                let next_digit = i + 1 < n && tb[i + 1] >= 48 && tb[i + 1] <= 57
+                if !(prev_digit && next_digit) {
+                    let next_ok = i + 1 == n
+                        || is_ascii_space(tb[i + 1])
+                        || tb[i + 1] == 34
+                        || tb[i + 1] == 39
+                        || tb[i + 1] == 41
+                        || tb[i + 1] == 93
+                    if next_ok {
+                        let wstart = i
+                        while wstart > start && !is_ascii_space(tb[wstart - 1]) {
+                            wstart -= 1
+                        }
+                        if !is_common_abbrev_range(text, wstart, i, mut abbrev_scratch) {
+                            is_boundary = true
+                        }
+                    }
+                }
+            }
+
+            if is_boundary {
+                let end = i + 1
+                while end < n && (tb[end] == 46 || tb[end] == 33 || tb[end] == 63 || tb[end] == 34 || tb[end] == 39 || tb[end] == 41) {
+                    end += 1
+                }
+                extract_words_range_into(text, start, end, mut words_buf, mut word_scratch)
+                if !words_buf.is_empty() {
+                    process_sentence_words(
+                        words_buf,
+                        lang_is_es,
+                        mut cps,
+                        mut acc,
+                        mut prev_first_word,
+                        mut current_run,
+                    )
+                }
+                start = end
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    if start < n {
+        extract_words_range_into(text, start, n, mut words_buf, mut word_scratch)
+        if !words_buf.is_empty() {
+            process_sentence_words(
+                words_buf,
+                lang_is_es,
+                mut cps,
+                mut acc,
+                mut prev_first_word,
+                mut current_run,
+            )
+        }
+    }
+}
+
+pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
+    let results: Vec<CheckResult> = Vec.with_capacity(8)
+    let lang = detect_language(doc, opts)
+    let lang_is_es = lang == "es"
+
+    let acc = ReadabilityAccum {
+        total_sentences: 0,
+        total_words: 0,
+        total_syllables: 0,
+        prose_words: 0,
+        prose_syllables: 0,
+        prose_sentences: 0,
+        long_sentences: 0,
+        transition_sentences: 0,
+        passive_sentences: 0,
+        consecutive_runs: 0,
+        max_consecutive_run: 1,
+        repeated_word: "",
+    }
+
+    let words_buf: Vec<str> = Vec.with_capacity(32)
+    let word_scratch = std.bytes.Bytes.with_capacity(32)
+    let abbrev_scratch = std.bytes.Bytes.with_capacity(16)
+    let cps: Vec<u32> = Vec.with_capacity(32)
+
+    if !doc.paragraphs.is_empty() {
+        for p in doc.paragraphs {
+            scan_block_sentences(
+                p,
+                lang_is_es,
+                mut words_buf,
+                mut word_scratch,
+                mut abbrev_scratch,
+                mut cps,
+                mut acc,
+            )
+        }
+    } else if !doc.body_text.is_empty() {
+        scan_block_sentences(
+            doc.body_text,
+            lang_is_es,
+            mut words_buf,
+            mut word_scratch,
+            mut abbrev_scratch,
+            mut cps,
+            mut acc,
+        )
+    }
+
+    if acc.total_sentences == 0 {
         results.push(make_check(
             "readability-score",
             Category.Readability,
@@ -886,75 +1314,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
         return results
     }
 
-    let total_words: u64 = 0
-    let total_syllables: u64 = 0
-    let prose_words: u64 = 0
-    let prose_syllables: u64 = 0
-    let prose_sentences: u64 = 0
-    let long_sentences: u64 = 0
-    let transition_sentences: u64 = 0
-    let passive_sentences: u64 = 0
-
-    let consecutive_runs: u64 = 0
-    let max_consecutive_run: u64 = 1
-    let repeated_word = ""
-
-    for group in sentence_groups {
-        let prev_first_word = ""
-        let current_run: u64 = 0
-        for s in group {
-            let words = extract_words(s)
-            let wc = words.len()
-            if wc == 0 {
-                continue
-            }
-            let sent_syllables: u64 = 0
-            for w in words {
-                if lang == "es" {
-                    sent_syllables += count_syllables_es(w)
-                } else {
-                    sent_syllables += count_syllables_en(w)
-                }
-            }
-            total_words += wc
-            total_syllables += sent_syllables
-            // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
-            if wc < 5 {
-                prev_first_word = ""
-                current_run = 0
-                continue
-            }
-            prose_sentences += 1
-            prose_words += wc
-            prose_syllables += sent_syllables
-            if wc > 20 {
-                long_sentences += 1
-            }
-            if sentence_has_transition(words, lang) {
-                transition_sentences += 1
-            }
-            if sentence_is_passive(words, lang) {
-                passive_sentences += 1
-            }
-
-            let first = words[0].clone()
-            if first == prev_first_word {
-                current_run += 1
-                if current_run == 3 {
-                    consecutive_runs += 1
-                    repeated_word = first.clone()
-                }
-                if current_run > max_consecutive_run {
-                    max_consecutive_run = current_run
-                }
-            } else {
-                prev_first_word = move first
-                current_run = 1
-            }
-        }
-    }
-
-    if total_words == 0 {
+    if acc.total_words == 0 {
         results.push(make_check(
             "readability-score",
             Category.Readability,
@@ -967,11 +1327,11 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
     }
 
     // 1. Readability score (Flesch Reading Ease for EN, Fernández Huerta for ES)
-    let score_words = if prose_sentences >= 3 { prose_words } else { total_words }
-    let score_syllables = if prose_sentences >= 3 { prose_syllables } else { total_syllables }
-    let score_sentences = if prose_sentences >= 3 { prose_sentences } else { total_sentences }
+    let score_words = if acc.prose_sentences >= 3 { acc.prose_words } else { acc.total_words }
+    let score_syllables = if acc.prose_sentences >= 3 { acc.prose_syllables } else { acc.total_syllables }
+    let score_sentences = if acc.prose_sentences >= 3 { acc.prose_sentences } else { acc.total_sentences }
     let wps = score_words.to_f64() / score_sentences.to_f64()
-    if lang == "es" {
+    if lang_is_es {
         let syl_per_100 = (score_syllables.to_f64() * 100.0) / score_words.to_f64()
         let fh = 206.84 - (0.60 * syl_per_100) - (1.02 * wps)
         let fh_str = format_score_int(fh)
@@ -1038,7 +1398,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
     }
 
     // 2. Sentence length (> 25% of prose sentences exceeding 20 words)
-    if prose_sentences == 0 {
+    if acc.prose_sentences == 0 {
         results.push(make_check(
             "readability-sentence-length",
             Category.Readability,
@@ -1048,23 +1408,23 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
             "",
         ))
     } else {
-        let long_pct = (long_sentences * 100) / prose_sentences
-        if long_sentences * 100 <= prose_sentences * 25 {
+        let long_pct = (acc.long_sentences * 100) / acc.prose_sentences
+        if acc.long_sentences * 100 <= acc.prose_sentences * 25 {
             results.push(make_check(
                 "readability-sentence-length",
                 Category.Readability,
                 Severity.Good,
                 "Sentence length is well balanced",
-                "$long_pct% of sentences ($long_sentences/$prose_sentences) exceed 20 words (target <= 25%).",
+                "$long_pct% of sentences (${acc.long_sentences}/${acc.prose_sentences}) exceed 20 words (target <= 25%).",
                 "",
             ))
-        } else if long_sentences * 100 <= prose_sentences * 40 {
+        } else if acc.long_sentences * 100 <= acc.prose_sentences * 40 {
             results.push(make_check(
                 "readability-sentence-length",
                 Category.Readability,
                 Severity.Warning,
                 "Too many long sentences",
-                "$long_pct% of sentences ($long_sentences/$prose_sentences) exceed 20 words (target <= 25%).",
+                "$long_pct% of sentences (${acc.long_sentences}/${acc.prose_sentences}) exceed 20 words (target <= 25%).",
                 "Split sentences longer than 20 words into shorter, clearer statements.",
             ))
         } else {
@@ -1073,7 +1433,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Error,
                 "Excessive long sentences",
-                "$long_pct% of sentences ($long_sentences/$prose_sentences) exceed 20 words (target <= 25%).",
+                "$long_pct% of sentences (${acc.long_sentences}/${acc.prose_sentences}) exceed 20 words (target <= 25%).",
                 "Rewrite long multi-clause sentences so at least 75% stay at 20 words or fewer.",
             ))
         }
@@ -1131,9 +1491,9 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
             long_sections += 1
         }
     }
-    if doc.section_word_counts.is_empty() && total_words > 300 {
+    if doc.section_word_counts.is_empty() && acc.total_words > 300 {
         long_sections = 1
-        max_section_words = total_words
+        max_section_words = acc.total_words
     }
     if long_sections == 0 {
         results.push(make_check(
@@ -1165,7 +1525,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
     }
 
     // 5. Consecutive sentences starting with the same word (3+ in a row)
-    if consecutive_runs == 0 {
+    if acc.consecutive_runs == 0 {
         results.push(make_check(
             "readability-consecutive-sentences",
             Category.Readability,
@@ -1180,39 +1540,39 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
             Category.Readability,
             Severity.Warning,
             "Repetitive sentence starts detected",
-            "Found $consecutive_runs run(s) of 3+ consecutive sentences starting with the same word (e.g. \"$repeated_word\", max run: $max_consecutive_run).",
+            "Found ${acc.consecutive_runs} run(s) of 3+ consecutive sentences starting with the same word (e.g. \"${acc.repeated_word}\", max run: ${acc.max_consecutive_run}).",
             "Vary how consecutive sentences begin to avoid repetitive rhythm.",
         ))
     }
 
     // 6. Transition words percentage (target >= 30%, requires >= 5 prose sentences)
-    if prose_sentences < 5 {
+    if acc.prose_sentences < 5 {
         results.push(make_check(
             "readability-transition-words",
             Category.Readability,
             Severity.Good,
             "Transition check not applicable (minimal prose)",
-            "Found $prose_sentences prose sentence(s) (>= 5 words); transition-word ratio requires at least 5 prose sentences.",
+            "Found ${acc.prose_sentences} prose sentence(s) (>= 5 words); transition-word ratio requires at least 5 prose sentences.",
             "",
         ))
     } else {
-        let trans_pct = (transition_sentences * 100) / prose_sentences
-        if transition_sentences * 100 >= prose_sentences * 30 {
+        let trans_pct = (acc.transition_sentences * 100) / acc.prose_sentences
+        if acc.transition_sentences * 100 >= acc.prose_sentences * 30 {
             results.push(make_check(
                 "readability-transition-words",
                 Category.Readability,
                 Severity.Good,
                 "Strong use of transition words",
-                "$trans_pct% of sentences ($transition_sentences/$prose_sentences) contain transition words (target >= 30%).",
+                "$trans_pct% of sentences (${acc.transition_sentences}/${acc.prose_sentences}) contain transition words (target >= 30%).",
                 "",
             ))
-        } else if transition_sentences * 100 >= prose_sentences * 20 {
+        } else if acc.transition_sentences * 100 >= acc.prose_sentences * 20 {
             results.push(make_check(
                 "readability-transition-words",
                 Category.Readability,
                 Severity.Warning,
                 "Low transition word usage",
-                "$trans_pct% of sentences ($transition_sentences/$prose_sentences) contain transition words (target >= 30%).",
+                "$trans_pct% of sentences (${acc.transition_sentences}/${acc.prose_sentences}) contain transition words (target >= 30%).",
                 "Add connecting words (e.g. however, therefore, for example / sin embargo, además, por ejemplo) to improve flow.",
             ))
         } else {
@@ -1221,14 +1581,14 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Warning,
                 "Very few transition words",
-                "Only $trans_pct% of sentences ($transition_sentences/$prose_sentences) contain transition words (target >= 30%).",
+                "Only $trans_pct% of sentences (${acc.transition_sentences}/${acc.prose_sentences}) contain transition words (target >= 30%).",
                 "Use transition words in at least 30% of sentences to guide readers between ideas.",
             ))
         }
     }
 
     // 7. Passive voice heuristic (flag if > 10%)
-    if prose_sentences == 0 {
+    if acc.prose_sentences == 0 {
         results.push(make_check(
             "readability-passive-voice",
             Category.Readability,
@@ -1238,23 +1598,23 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
             "",
         ))
     } else {
-        let passive_pct = (passive_sentences * 100) / prose_sentences
-        if passive_sentences * 100 <= prose_sentences * 10 {
+        let passive_pct = (acc.passive_sentences * 100) / acc.prose_sentences
+        if acc.passive_sentences * 100 <= acc.prose_sentences * 10 {
             results.push(make_check(
                 "readability-passive-voice",
                 Category.Readability,
                 Severity.Good,
                 "Active voice dominates",
-                "$passive_pct% of sentences ($passive_sentences/$prose_sentences) appear to use passive voice (target <= 10%).",
+                "$passive_pct% of sentences (${acc.passive_sentences}/${acc.prose_sentences}) appear to use passive voice (target <= 10%).",
                 "",
             ))
-        } else if passive_sentences * 100 <= prose_sentences * 20 {
+        } else if acc.passive_sentences * 100 <= acc.prose_sentences * 20 {
             results.push(make_check(
                 "readability-passive-voice",
                 Category.Readability,
                 Severity.Warning,
                 "Elevated passive voice usage",
-                "$passive_pct% of sentences ($passive_sentences/$prose_sentences) appear to use passive voice (target <= 10%).",
+                "$passive_pct% of sentences (${acc.passive_sentences}/${acc.prose_sentences}) appear to use passive voice (target <= 10%).",
                 "Rewrite passive constructions into direct active voice where possible.",
             ))
         } else {
@@ -1263,7 +1623,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Error,
                 "Excessive passive voice usage",
-                "$passive_pct% of sentences ($passive_sentences/$prose_sentences) appear to use passive voice (target <= 10%).",
+                "$passive_pct% of sentences (${acc.passive_sentences}/${acc.prose_sentences}) appear to use passive voice (target <= 10%).",
                 "Convert passive sentences to active voice so passive usage stays at 10% or below.",
             ))
         }

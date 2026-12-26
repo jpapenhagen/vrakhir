@@ -89,6 +89,13 @@ priv fn node_has_qa_schema(v: std.json.Value) -> bool {
 
 priv fn has_faq_or_howto_schema(json_ld_blocks: Vec<str>) -> bool {
     for block in json_ld_blocks {
+        if !block.contains("FAQPage")
+            && !block.contains("HowTo")
+            && !block.contains("QAPage")
+            && !block.contains("\\u")
+        {
+            continue
+        }
         let parsed: Option<std.json.Value> = try std.json.Value.parse(block)
         if parsed is .Some(val) {
             if node_has_qa_schema(val) {
@@ -338,33 +345,27 @@ priv fn parse_robots_groups(content: str) -> Vec<RobotsGroup> {
     groups
 }
 
-priv fn eval_rules_for_root(rules: Vec<RobotsRule>) -> bool {
-    // Returns true if "/" is allowed, false if blocked.
-    // RFC 9309: longest matching path wins; on tie, Allow wins.
-    let best_len: u64 = 0
-    let allowed = true
-    for r in rules {
-        if r.path.is_empty() {
-            // Empty Disallow means allow all; ignore as a blocking rule
-            continue
-        }
-        if r.path == "/" || r.path == "/*" || r.path == "/$" {
-            let plen = r.path.len()
-            if plen > best_len || (plen == best_len && r.is_allow) {
-                best_len = plen
-                allowed = r.is_allow
-            }
+priv fn eval_root_rule(r: RobotsRule, mut best_len: u64, mut allowed: bool) {
+    if r.path.is_empty() {
+        return
+    }
+    if r.path == "/" || r.path == "/*" || r.path == "/$" {
+        let plen = r.path.len()
+        if plen > best_len || (plen == best_len && r.is_allow) {
+            best_len = plen
+            allowed = r.is_allow
         }
     }
-    allowed
 }
 
 priv fn is_crawler_allowed(groups: Vec<RobotsGroup>, bot_name: str) -> bool {
     let target = to_ascii_lower(bot_name)
-    let specific_rules: Vec<RobotsRule> = []
     let found_specific = false
-    let wildcard_rules: Vec<RobotsRule> = []
+    let spec_best_len: u64 = 0
+    let spec_allowed = true
     let found_wildcard = false
+    let wild_best_len: u64 = 0
+    let wild_allowed = true
 
     for g in groups {
         let matches_target = false
@@ -379,21 +380,21 @@ priv fn is_crawler_allowed(groups: Vec<RobotsGroup>, bot_name: str) -> bool {
         if matches_target {
             found_specific = true
             for r in g.rules {
-                specific_rules.push(RobotsRule { is_allow: r.is_allow, path: r.path.clone() })
+                eval_root_rule(r, mut spec_best_len, mut spec_allowed)
             }
         }
         if matches_wild {
             found_wildcard = true
             for r in g.rules {
-                wildcard_rules.push(RobotsRule { is_allow: r.is_allow, path: r.path.clone() })
+                eval_root_rule(r, mut wild_best_len, mut wild_allowed)
             }
         }
     }
 
     if found_specific {
-        eval_rules_for_root(specific_rules)
+        spec_allowed
     } else if found_wildcard {
-        eval_rules_for_root(wildcard_rules)
+        wild_allowed
     } else {
         true
     }
@@ -675,9 +676,8 @@ pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
     results
 }
 
-priv fn extract_xml_locs(content: str) -> Vec<str> {
+priv fn extract_xml_locs(content: str, lower: str) -> Vec<str> {
     let locs: Vec<str> = []
-    let lower = to_ascii_lower(content)
     let n = lower.len()
     let i: u64 = 0
     while i < n {
@@ -752,7 +752,7 @@ pub fn check_sitemap_xml(content: str, target_url: str) -> Vec<CheckResult> {
         return results
     }
 
-    let locs = extract_xml_locs(content)
+    let locs = extract_xml_locs(content, lower)
     let count = locs.len()
     if count > 0 {
         results.push(make_check(
