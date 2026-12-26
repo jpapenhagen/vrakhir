@@ -221,7 +221,7 @@ pub fn to_ascii_lower(s: str) -> str {
 }
 
 pub fn is_ascii_space(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+    b <= 32 && (b == 32 || (b >= 9 && b <= 13 && b != 11))
 }
 
 pub fn normalize_whitespace(s: str) -> str {

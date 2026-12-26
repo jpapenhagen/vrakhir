@@ -521,7 +521,7 @@ pub fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
 
 pub fn help_text() -> str {
     let out = ""
-    out.push("vrakhir 0.1.1 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
+    out.push("vrakhir 0.1.2 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
     out.push("USAGE:\n")
     out.push("  vrakhir check <file|url|-> [options]\n")
     out.push("  vrakhir site <base-url|dir> [options]\n")
@@ -634,20 +634,13 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
         lang: detected_lang.clone(),
     }
 
-    let checks: Vec<CheckResult> = []
+    let checks: Vec<CheckResult> = Vec.with_capacity(40)
     let seo_checks = run_seo_checks(doc, effective_opts)
+    append_checks(mut seo_checks, mut checks)
     let read_checks = run_readability_checks(doc, effective_opts)
+    append_checks(mut read_checks, mut checks)
     let aeo_checks = run_page_aeo_checks(doc)
-
-    for c in seo_checks {
-        checks.push(c.clone())
-    }
-    for c in read_checks {
-        checks.push(c.clone())
-    }
-    for c in aeo_checks {
-        checks.push(c.clone())
-    }
+    append_checks(mut aeo_checks, mut checks)
 
     let score = score_checks(checks)
     AuditReport {
@@ -736,13 +729,14 @@ priv struct SitePageInput {
     check_label: str,
 }
 
-priv fn audit_site_page(
-    input: SitePageInput,
-    mut detected_lang: str,
-    mut lang_set: bool,
-    mut total_words: u64,
-    mut all_checks: Vec<CheckResult>,
-) -> SitePageSummary {
+priv struct SitePageAuditResult {
+    lang: str,
+    word_count: u64,
+    checks: Vec<CheckResult>,
+    summary: SitePageSummary,
+}
+
+priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
     let base_opts = default_audit_options()
     let opts = AuditOptions {
         url: if !input.base_url.is_empty() { input.base_url.clone() } else { input.page_url.clone() },
@@ -752,28 +746,24 @@ priv fn audit_site_page(
     }
     let doc = parse_document(input.html, input.base_url)
     let plang = detect_language(doc, opts)
-    if !lang_set {
-        detected_lang = plang.clone()
-        lang_set = true
-    }
     let eff = AuditOptions {
         url: input.page_url.clone(),
         keyphrases: [],
         synonyms: [],
-        lang: move plang,
+        lang: plang.clone(),
     }
+    let page_checks: Vec<CheckResult> = Vec.with_capacity(32)
     let seo_checks = run_seo_checks(doc, eff)
-    prefix_page_checks_move(input.check_label, mut seo_checks, mut all_checks)
+    prefix_page_checks_move(input.check_label, mut seo_checks, mut page_checks)
     let read_checks = run_readability_checks(doc, eff)
-    prefix_page_checks_move(input.check_label, mut read_checks, mut all_checks)
+    prefix_page_checks_move(input.check_label, mut read_checks, mut page_checks)
     let aeo_checks = run_page_aeo_checks(doc)
-    prefix_page_checks_move(input.check_label, mut aeo_checks, mut all_checks)
+    prefix_page_checks_move(input.check_label, mut aeo_checks, mut page_checks)
 
     let wc = count_words(doc.body_text)
-    total_words += wc
     let h1 = extract_first_h1(doc)
     let internal_links = extract_internal_links(doc)
-    SitePageSummary {
+    let summary = SitePageSummary {
         url: input.page_url.clone(),
         title: std.mem.replace(mut doc.title, ""),
         h1: move h1,
@@ -781,6 +771,58 @@ priv fn audit_site_page(
         internal_links: move internal_links,
         body_text: std.mem.replace(mut doc.body_text, ""),
         word_count: wc,
+    }
+    SitePageAuditResult {
+        lang: move plang,
+        word_count: wc,
+        checks: move page_checks,
+        summary: move summary,
+    }
+}
+
+priv fn audit_site_page(
+    input: SitePageInput,
+    mut detected_lang: str,
+    mut lang_set: bool,
+    mut total_words: u64,
+    mut all_checks: Vec<CheckResult>,
+) -> SitePageSummary {
+    let res = audit_site_page_pure(input)
+    if !lang_set {
+        detected_lang = res.lang.clone()
+        lang_set = true
+    }
+    total_words += res.word_count
+    append_checks(mut res.checks, mut all_checks)
+    res.summary
+}
+
+priv fn merge_site_audit_results(
+    mut results: Vec<SitePageAuditResult>,
+    mut detected_lang: str,
+    mut lang_set: bool,
+    mut total_words: u64,
+    mut all_checks: Vec<CheckResult>,
+    mut summaries: Vec<SitePageSummary>,
+) {
+    let n = results.len()
+    for i in 0..n {
+        if !lang_set {
+            detected_lang = std.mem.replace(mut results[i].lang, "")
+            lang_set = true
+        }
+        total_words += results[i].word_count
+        append_checks(mut results[i].checks, mut all_checks)
+        let empty_summary = SitePageSummary {
+            url: "",
+            title: "",
+            h1: "",
+            meta_description: "",
+            internal_links: [],
+            body_text: "",
+            word_count: 0,
+        }
+        summaries.push(std.mem.replace(mut results[i].summary, move empty_summary))
     }
 }
 
@@ -1058,7 +1100,7 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
     }
 }
 
-priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     let all_checks: Vec<CheckResult> = []
     let summaries: Vec<SitePageSummary> = []
     let total_words: u64 = 0
@@ -1243,33 +1285,66 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
 
         all_checks.reserve(files.len() * 32)
         summaries.reserve(files.len())
-        for file_path in files {
-            let html = std.sys.Fs.read_text(file_path) catch {
-                std.sys.IoError { .. } => {
-                    std.sys.Stdio.eprintln("vrakhir error: failed to read $file_path")
-                    return 2
-                },
-                std.Malformed { .. } => {
-                    std.sys.Stdio.eprintln("vrakhir error: invalid UTF-8 in $file_path")
-                    return 2
-                },
+        if files.len() >= 4 {
+            let inputs: Vec<SitePageInput> = Vec.with_capacity(files.len())
+            for file_path in files {
+                let html = std.sys.Fs.read_text(file_path) catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("vrakhir error: failed to read $file_path")
+                        return 2
+                    },
+                    std.Malformed { .. } => {
+                        std.sys.Stdio.eprintln("vrakhir error: invalid UTF-8 in $file_path")
+                        return 2
+                    },
+                }
+                let rel = std.path.relative(cfg.target, file_path)
+                let page_url = if rel.starts_with("/") { rel.clone() } else { "/$rel" }
+                inputs.push(SitePageInput {
+                    html: move html,
+                    base_url: "",
+                    page_url: move page_url,
+                    check_label: move rel,
+                })
             }
-            let rel = std.path.relative(cfg.target, file_path)
-            let page_url = if rel.starts_with("/") { rel.clone() } else { "/$rel" }
-            let page_input = SitePageInput {
-                html: move html,
-                base_url: "",
-                page_url: move page_url,
-                check_label: move rel,
-            }
-            let summary = audit_site_page(
-                page_input,
+            let results = std.tasks.par_map(inputs, { inp => audit_site_page_pure(inp) })
+            merge_site_audit_results(
+                mut results,
                 mut detected_lang,
                 mut lang_set,
                 mut total_words,
                 mut all_checks,
+                mut summaries,
             )
-            summaries.push(move summary)
+        } else {
+            for file_path in files {
+                let html = std.sys.Fs.read_text(file_path) catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("vrakhir error: failed to read $file_path")
+                        return 2
+                    },
+                    std.Malformed { .. } => {
+                        std.sys.Stdio.eprintln("vrakhir error: invalid UTF-8 in $file_path")
+                        return 2
+                    },
+                }
+                let rel = std.path.relative(cfg.target, file_path)
+                let page_url = if rel.starts_with("/") { rel.clone() } else { "/$rel" }
+                let page_input = SitePageInput {
+                    html: move html,
+                    base_url: "",
+                    page_url: move page_url,
+                    check_label: move rel,
+                }
+                let summary = audit_site_page(
+                    page_input,
+                    mut detected_lang,
+                    mut lang_set,
+                    mut total_words,
+                    mut all_checks,
+                )
+                summaries.push(move summary)
+            }
         }
     }
 
@@ -1369,7 +1444,7 @@ priv fn run_note_command(cfg: NoteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     }
 }
 
-pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     let cmd = parse_cli_args(args) catch {
         CliError { message } => {
             std.sys.Stdio.eprintln("vrakhir error: $message")
@@ -1386,7 +1461,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
             0
         },
         CliCommand.Version => {
-            write_stdout("vrakhir 0.1.1\n")
+            write_stdout("vrakhir 0.1.2\n")
             0
         },
         CliCommand.Check(cfg) => run_check_command(cfg),
@@ -1398,7 +1473,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         run_cli(std.os.args())
     }
 }

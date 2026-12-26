@@ -5,18 +5,86 @@ priv struct HtmlAttr {
     value: str,
 }
 
+@derive(Copy, Eq)
 priv struct ParsedTag {
-    name: str,
+    kind: u8,
     is_closing: bool,
     self_closing: bool,
+    found_breadcrumb: bool,
     next_pos: u64,
 }
 
-priv fn get_attr(attrs: Vec<HtmlAttr>, name: str) -> Option<str> {
+// Tag kind IDs (avoids allocating/lowercasing tag name strings on every tag)
+priv const TAG_OTHER: u8 = 0
+priv const TAG_SCRIPT: u8 = 1
+priv const TAG_STYLE: u8 = 2
+priv const TAG_NOSCRIPT: u8 = 3
+priv const TAG_SVG: u8 = 4
+priv const TAG_TEMPLATE: u8 = 5
+priv const TAG_HTML: u8 = 6
+priv const TAG_HEAD: u8 = 7
+priv const TAG_BODY: u8 = 8
+priv const TAG_TITLE: u8 = 9
+priv const TAG_META: u8 = 10
+priv const TAG_LINK: u8 = 11
+priv const TAG_A: u8 = 12
+priv const TAG_IMG: u8 = 13
+priv const TAG_P: u8 = 14
+priv const TAG_UL: u8 = 15
+priv const TAG_OL: u8 = 16
+priv const TAG_TABLE: u8 = 17
+priv const TAG_DL: u8 = 18
+priv const TAG_H1: u8 = 19
+priv const TAG_H2: u8 = 20
+priv const TAG_H3: u8 = 21
+priv const TAG_H4: u8 = 22
+priv const TAG_H5: u8 = 23
+priv const TAG_H6: u8 = 24
+priv const TAG_NAV: u8 = 25
+priv const TAG_FOOTER: u8 = 26
+priv const TAG_ASIDE: u8 = 27
+priv const TAG_FORM: u8 = 28
+priv const TAG_BUTTON: u8 = 29
+priv const TAG_SELECT: u8 = 30
+priv const TAG_OPTION: u8 = 31
+priv const TAG_DIALOG: u8 = 32
+priv const TAG_DIV: u8 = 33
+priv const TAG_LI: u8 = 34
+priv const TAG_TR: u8 = 35
+priv const TAG_TD: u8 = 36
+priv const TAG_TH: u8 = 37
+priv const TAG_BR: u8 = 38
+priv const TAG_HR: u8 = 39
+priv const TAG_SECTION: u8 = 40
+priv const TAG_ARTICLE: u8 = 41
+priv const TAG_HEADER: u8 = 42
+priv const TAG_MAIN: u8 = 43
+priv const TAG_BLOCKQUOTE: u8 = 44
+priv const TAG_PRE: u8 = 45
+priv const TAG_DD: u8 = 46
+priv const TAG_DT: u8 = 47
+priv const TAG_FIGCAPTION: u8 = 48
+priv const TAG_FIGURE: u8 = 49
+
+priv fn trim_owned(move s: str) -> str {
+    let b: [u8] = s
+    let n = b.len()
+    if n == 0 {
+        return s
+    }
+    let first = b[0]
+    let last = b[n - 1]
+    if first < 128 && !is_ascii_space(first) && last < 128 && !is_ascii_space(last) {
+        return s
+    }
+    s.trim()
+}
+
+priv fn take_attr(mut attrs: Vec<HtmlAttr>, name: str) -> Option<str> {
     let n = attrs.len()
     for i in 0..n {
         if attrs[i].name == name {
-            return .Some(attrs[i].value.clone())
+            return .Some(std.mem.replace(mut attrs[i].value, ""))
         }
     }
     .None
@@ -33,8 +101,8 @@ priv fn has_attr(attrs: Vec<HtmlAttr>, name: str) -> bool {
 }
 
 priv fn is_tag_name_char(b: u8) -> bool {
-    (b >= 65 && b <= 90)
-        || (b >= 97 && b <= 122)
+    let lc = b | 32
+    (lc >= 97 && lc <= 122)
         || (b >= 48 && b <= 57)
         || b == 45
         || b == 95
@@ -70,12 +138,19 @@ priv fn contains_ascii_ci(haystack: [u8], lower_needle: [u8]) -> bool {
         return false
     }
     let first = lower_needle[0]
+    let last = lower_needle[nlen - 1]
+    let last_off = nlen - 1
     let limit = hlen - nlen + 1
     for i in 0..limit {
         let hb = haystack[i]
         let lb = if hb >= 65 && hb <= 90 { hb + 32 } else { hb }
         if lb == first {
-            let matched = for j in 1..nlen {
+            let eb = haystack[i + last_off]
+            let leb = if eb >= 65 && eb <= 90 { eb + 32 } else { eb }
+            if leb != last {
+                continue
+            }
+            let matched = for j in 1..last_off {
                 let c = haystack[i + j]
                 let lc = if c >= 65 && c <= 90 { c + 32 } else { c }
                 if lc != lower_needle[j] {
@@ -105,122 +180,194 @@ priv fn eq_bytes(a: [u8], b: [u8]) -> bool {
     true
 }
 
-priv fn slice_to_ascii_lower(b: [u8], mut scratch: std.bytes.Bytes) -> str {
+priv fn classify_tag(b: [u8]) -> u8 {
     let n = b.len()
-    let has_upper = for i in 0..n {
-        let c = b[i]
-        if c >= 65 && c <= 90 {
-            break true
-        }
-    } else {
-        false
+    if n == 0 || n > 10 {
+        return TAG_OTHER
     }
-    if !has_upper {
-        return std.text.from_utf8_lossy(b)
+    let c0 = b[0]
+    let l0 = if c0 >= 65 && c0 <= 90 { c0 + 32 } else { c0 }
+    if n == 1 {
+        if l0 == 97 { return TAG_A }
+        if l0 == 112 { return TAG_P }
+        return TAG_OTHER
     }
-    scratch.clear()
-    scratch.reserve(n)
-    for i in 0..n {
-        let c = b[i]
-        if c >= 65 && c <= 90 {
-            scratch.push_byte(c + 32)
-        } else {
-            scratch.push_byte(c)
-        }
-    }
-    std.text.from_utf8_lossy(scratch.view_of())
-}
-
-priv fn tag_needs_attrs(name: str) -> bool {
-    name == "a"
-        || name == "img"
-        || name == "meta"
-        || name == "link"
-        || name == "script"
-        || name == "html"
-}
-
-priv fn is_breadcrumb_attr(b: [u8]) -> bool {
-    let n = b.len()
     if n == 2 {
-        eq_ascii_ci(b, b"id")
-    } else if n == 5 {
-        eq_ascii_ci(b, b"class")
-    } else if n == 8 {
-        eq_ascii_ci(b, b"itemtype")
-    } else if n == 10 {
-        eq_ascii_ci(b, b"aria-label")
-    } else {
-        false
+        let c1 = b[1]
+        let l1 = if c1 >= 65 && c1 <= 90 { c1 + 32 } else { c1 }
+        if l0 == 104 {
+            if l1 >= 49 && l1 <= 54 {
+                return TAG_H1 + (l1 - 49)
+            }
+            if l1 == 114 { return TAG_HR }
+            return TAG_OTHER
+        }
+        if l0 == 108 && l1 == 105 { return TAG_LI }
+        if l0 == 117 && l1 == 108 { return TAG_UL }
+        if l0 == 111 && l1 == 108 { return TAG_OL }
+        if l0 == 98 && l1 == 114 { return TAG_BR }
+        if l0 == 116 {
+            if l1 == 114 { return TAG_TR }
+            if l1 == 100 { return TAG_TD }
+            if l1 == 104 { return TAG_TH }
+            return TAG_OTHER
+        }
+        if l0 == 100 {
+            if l1 == 108 { return TAG_DL }
+            if l1 == 100 { return TAG_DD }
+            if l1 == 116 { return TAG_DT }
+            return TAG_OTHER
+        }
+        return TAG_OTHER
     }
+    if n == 3 {
+        if l0 == 100 && eq_ascii_ci(b, b"div") { return TAG_DIV }
+        if l0 == 105 && eq_ascii_ci(b, b"img") { return TAG_IMG }
+        if l0 == 115 && eq_ascii_ci(b, b"svg") { return TAG_SVG }
+        if l0 == 110 && eq_ascii_ci(b, b"nav") { return TAG_NAV }
+        if l0 == 112 && eq_ascii_ci(b, b"pre") { return TAG_PRE }
+        return TAG_OTHER
+    }
+    if n == 4 {
+        if l0 == 109 {
+            if eq_ascii_ci(b, b"meta") { return TAG_META }
+            if eq_ascii_ci(b, b"main") { return TAG_MAIN }
+            return TAG_OTHER
+        }
+        if l0 == 108 && eq_ascii_ci(b, b"link") { return TAG_LINK }
+        if l0 == 104 {
+            if eq_ascii_ci(b, b"html") { return TAG_HTML }
+            if eq_ascii_ci(b, b"head") { return TAG_HEAD }
+            return TAG_OTHER
+        }
+        if l0 == 98 && eq_ascii_ci(b, b"body") { return TAG_BODY }
+        if l0 == 102 && eq_ascii_ci(b, b"form") { return TAG_FORM }
+        return TAG_OTHER
+    }
+    if n == 5 {
+        if l0 == 116 {
+            if eq_ascii_ci(b, b"title") { return TAG_TITLE }
+            if eq_ascii_ci(b, b"table") { return TAG_TABLE }
+            return TAG_OTHER
+        }
+        if l0 == 115 && eq_ascii_ci(b, b"style") { return TAG_STYLE }
+        if l0 == 97 && eq_ascii_ci(b, b"aside") { return TAG_ASIDE }
+        return TAG_OTHER
+    }
+    if n == 6 {
+        if l0 == 115 {
+            if eq_ascii_ci(b, b"script") { return TAG_SCRIPT }
+            if eq_ascii_ci(b, b"select") { return TAG_SELECT }
+            return TAG_OTHER
+        }
+        if l0 == 102 {
+            if eq_ascii_ci(b, b"footer") { return TAG_FOOTER }
+            if eq_ascii_ci(b, b"figure") { return TAG_FIGURE }
+            return TAG_OTHER
+        }
+        if l0 == 98 && eq_ascii_ci(b, b"button") { return TAG_BUTTON }
+        if l0 == 104 && eq_ascii_ci(b, b"header") { return TAG_HEADER }
+        if l0 == 111 && eq_ascii_ci(b, b"option") { return TAG_OPTION }
+        if l0 == 100 && eq_ascii_ci(b, b"dialog") { return TAG_DIALOG }
+        return TAG_OTHER
+    }
+    if n == 7 {
+        if l0 == 115 && eq_ascii_ci(b, b"section") { return TAG_SECTION }
+        if l0 == 97 && eq_ascii_ci(b, b"article") { return TAG_ARTICLE }
+        return TAG_OTHER
+    }
+    if n == 8 {
+        if l0 == 110 && eq_ascii_ci(b, b"noscript") { return TAG_NOSCRIPT }
+        if l0 == 116 && eq_ascii_ci(b, b"template") { return TAG_TEMPLATE }
+        return TAG_OTHER
+    }
+    if n == 10 {
+        if l0 == 98 && eq_ascii_ci(b, b"blockquote") { return TAG_BLOCKQUOTE }
+        if l0 == 102 && eq_ascii_ci(b, b"figcaption") { return TAG_FIGCAPTION }
+        return TAG_OTHER
+    }
+    TAG_OTHER
 }
 
-priv fn is_void_element(name: str) -> bool {
-    name == "area"
-        || name == "base"
-        || name == "br"
-        || name == "col"
-        || name == "embed"
-        || name == "hr"
-        || name == "img"
-        || name == "input"
-        || name == "link"
-        || name == "meta"
-        || name == "param"
-        || name == "source"
-        || name == "track"
-        || name == "wbr"
+priv fn tag_needs_attrs(kind: u8) -> bool {
+    kind == TAG_A
+        || kind == TAG_IMG
+        || kind == TAG_META
+        || kind == TAG_LINK
+        || kind == TAG_SCRIPT
+        || kind == TAG_HTML
 }
 
-priv fn is_block_tag(name: str) -> bool {
-    name == "p"
-        || name == "div"
-        || name == "li"
-        || name == "ul"
-        || name == "ol"
-        || name == "tr"
-        || name == "td"
-        || name == "th"
-        || name == "br"
-        || name == "hr"
-        || name == "h1"
-        || name == "h2"
-        || name == "h3"
-        || name == "h4"
-        || name == "h5"
-        || name == "h6"
-        || name == "section"
-        || name == "article"
-        || name == "header"
-        || name == "footer"
-        || name == "nav"
-        || name == "main"
-        || name == "aside"
-        || name == "blockquote"
-        || name == "pre"
-        || name == "dd"
-        || name == "dt"
-        || name == "figcaption"
-        || name == "table"
+priv fn match_wanted_attr(kind: u8, b: [u8]) -> Option<str> {
+    let n = b.len()
+    if kind == TAG_A {
+        if n == 4 && eq_ascii_ci(b, b"href") { return .Some("href") }
+        if n == 3 && eq_ascii_ci(b, b"rel") { return .Some("rel") }
+        return .None
+    }
+    if kind == TAG_IMG {
+        if n == 3 {
+            if eq_ascii_ci(b, b"src") { return .Some("src") }
+            if eq_ascii_ci(b, b"alt") { return .Some("alt") }
+        }
+        return .None
+    }
+    if kind == TAG_META {
+        if n == 4 && eq_ascii_ci(b, b"name") { return .Some("name") }
+        if n == 7 {
+            if eq_ascii_ci(b, b"content") { return .Some("content") }
+            if eq_ascii_ci(b, b"charset") { return .Some("charset") }
+        }
+        if n == 8 && eq_ascii_ci(b, b"property") { return .Some("property") }
+        if n == 10 && eq_ascii_ci(b, b"http-equiv") { return .Some("http-equiv") }
+        return .None
+    }
+    if kind == TAG_LINK {
+        if n == 3 && eq_ascii_ci(b, b"rel") { return .Some("rel") }
+        if n == 4 {
+            if eq_ascii_ci(b, b"href") { return .Some("href") }
+            if eq_ascii_ci(b, b"type") { return .Some("type") }
+        }
+        if n == 8 && eq_ascii_ci(b, b"hreflang") { return .Some("hreflang") }
+        return .None
+    }
+    if kind == TAG_SCRIPT {
+        if n == 4 && eq_ascii_ci(b, b"type") { return .Some("type") }
+        return .None
+    }
+    if kind == TAG_HTML {
+        if n == 4 && eq_ascii_ci(b, b"lang") { return .Some("lang") }
+        return .None
+    }
+    .None
 }
 
-priv fn is_non_prose_tag(name: str) -> bool {
-    name == "nav"
-        || name == "footer"
-        || name == "aside"
-        || name == "form"
-        || name == "button"
-        || name == "select"
-        || name == "option"
-        || name == "dialog"
+priv fn raw_tag_bytes(kind: u8) -> [u8] {
+    if kind == TAG_SCRIPT { b"script" }
+    else if kind == TAG_STYLE { b"style" }
+    else if kind == TAG_NOSCRIPT { b"noscript" }
+    else if kind == TAG_SVG { b"svg" }
+    else { b"template" }
 }
 
-priv fn pop_chrome_tag(mut stack: Vec<str>, name: str) {
+priv fn is_block_tag(kind: u8) -> bool {
+    (kind >= TAG_P && kind <= TAG_H6 && kind != TAG_DL)
+        || (kind >= TAG_DIV && kind <= TAG_FIGCAPTION)
+        || kind == TAG_NAV
+        || kind == TAG_FOOTER
+        || kind == TAG_ASIDE
+}
+
+priv fn is_non_prose_tag(kind: u8) -> bool {
+    kind >= TAG_NAV && kind <= TAG_DIALOG
+}
+
+priv fn pop_chrome_tag(mut stack: Vec<u8>, kind: u8) {
     let idx = stack.len()
     let found = false
     while idx > 0 {
         idx -= 1
-        if stack[idx] == name {
+        if stack[idx] == kind {
             found = true
             break
         }
@@ -232,30 +379,26 @@ priv fn pop_chrome_tag(mut stack: Vec<str>, name: str) {
     }
 }
 
-priv fn is_card_child_tag(name: str) -> bool {
-    name == "div"
-        || name == "p"
-        || name == "img"
-        || name == "figure"
-        || name == "article"
-        || name == "section"
-        || name == "header"
-        || name == "footer"
-        || name == "ul"
-        || name == "ol"
-        || name == "li"
-        || name == "table"
-        || name == "dl"
-        || heading_level(name) > 0
+priv fn is_card_child_tag(kind: u8) -> bool {
+    kind == TAG_DIV
+        || kind == TAG_P
+        || kind == TAG_IMG
+        || kind == TAG_FIGURE
+        || kind == TAG_ARTICLE
+        || kind == TAG_SECTION
+        || kind == TAG_HEADER
+        || kind == TAG_FOOTER
+        || kind == TAG_UL
+        || kind == TAG_OL
+        || kind == TAG_LI
+        || kind == TAG_TABLE
+        || kind == TAG_DL
+        || (kind >= TAG_H1 && kind <= TAG_H6)
 }
 
-priv fn heading_level(name: str) -> u8 {
-    if name.len() != 2 {
-        return 0
-    }
-    let b: [u8] = name
-    if b[0] == 104 && b[1] >= 49 && b[1] <= 54 {
-        b[1] - 48
+priv fn heading_level_of(kind: u8) -> u8 {
+    if kind >= TAG_H1 && kind <= TAG_H6 {
+        kind - TAG_H1 + 1
     } else {
         0
     }
@@ -330,165 +473,67 @@ priv fn parse_dec_bytes(b: [u8]) -> Option<u64> {
 priv fn decode_named_entity_bytes(e: [u8]) -> Option<str> {
     let n = e.len()
     if n == 2 {
-        if eq_bytes(e, b"lt") {
-            return .Some("<")
-        }
-        if eq_bytes(e, b"gt") {
-            return .Some(">")
-        }
+        if eq_bytes(e, b"lt") { return .Some("<") }
+        if eq_bytes(e, b"gt") { return .Some(">") }
         return .None
     }
     if n == 3 {
-        if eq_bytes(e, b"amp") {
-            return .Some("&")
-        }
-        if eq_bytes(e, b"yen") {
-            return .Some("¥")
-        }
-        if eq_bytes(e, b"reg") {
-            return .Some("®")
-        }
-        if eq_bytes(e, b"deg") {
-            return .Some("°")
-        }
+        if eq_bytes(e, b"amp") { return .Some("&") }
+        if eq_bytes(e, b"yen") { return .Some("¥") }
+        if eq_bytes(e, b"reg") { return .Some("®") }
+        if eq_bytes(e, b"deg") { return .Some("°") }
         return .None
     }
     if n == 4 {
-        if eq_bytes(e, b"quot") {
-            return .Some("\"")
-        }
-        if eq_bytes(e, b"apos") {
-            return .Some("'")
-        }
-        if eq_bytes(e, b"nbsp") {
-            return .Some(" ")
-        }
-        if eq_bytes(e, b"copy") {
-            return .Some("©")
-        }
-        if eq_bytes(e, b"uuml") {
-            return .Some("ü")
-        }
-        if eq_bytes(e, b"Uuml") {
-            return .Some("Ü")
-        }
-        if eq_bytes(e, b"bull") {
-            return .Some("•")
-        }
-        if eq_bytes(e, b"euro") {
-            return .Some("€")
-        }
-        if eq_bytes(e, b"sup2") {
-            return .Some("²")
-        }
-        if eq_bytes(e, b"sup3") {
-            return .Some("³")
-        }
-        if eq_bytes(e, b"ordm") {
-            return .Some("º")
-        }
-        if eq_bytes(e, b"ordf") {
-            return .Some("ª")
-        }
+        if eq_bytes(e, b"quot") { return .Some("\"") }
+        if eq_bytes(e, b"apos") { return .Some("'") }
+        if eq_bytes(e, b"nbsp") { return .Some(" ") }
+        if eq_bytes(e, b"copy") { return .Some("©") }
+        if eq_bytes(e, b"uuml") { return .Some("ü") }
+        if eq_bytes(e, b"Uuml") { return .Some("Ü") }
+        if eq_bytes(e, b"bull") { return .Some("•") }
+        if eq_bytes(e, b"euro") { return .Some("€") }
+        if eq_bytes(e, b"sup2") { return .Some("²") }
+        if eq_bytes(e, b"sup3") { return .Some("³") }
+        if eq_bytes(e, b"ordm") { return .Some("º") }
+        if eq_bytes(e, b"ordf") { return .Some("ª") }
         return .None
     }
     if n == 5 {
-        if eq_bytes(e, b"ndash") {
-            return .Some("-")
-        }
-        if eq_bytes(e, b"mdash") {
-            return .Some("--")
-        }
-        if eq_bytes(e, b"laquo") {
-            return .Some("«")
-        }
-        if eq_bytes(e, b"raquo") {
-            return .Some("»")
-        }
-        if eq_bytes(e, b"iexcl") {
-            return .Some("¡")
-        }
-        if eq_bytes(e, b"ldquo") {
-            return .Some("“")
-        }
-        if eq_bytes(e, b"rdquo") {
-            return .Some("”")
-        }
-        if eq_bytes(e, b"lsquo") {
-            return .Some("‘")
-        }
-        if eq_bytes(e, b"rsquo") {
-            return .Some("’")
-        }
-        if eq_bytes(e, b"pound") {
-            return .Some("£")
-        }
-        if eq_bytes(e, b"trade") {
-            return .Some("™")
-        }
-        if eq_bytes(e, b"times") {
-            return .Some("×")
-        }
+        if eq_bytes(e, b"ndash") { return .Some("-") }
+        if eq_bytes(e, b"mdash") { return .Some("--") }
+        if eq_bytes(e, b"laquo") { return .Some("«") }
+        if eq_bytes(e, b"raquo") { return .Some("»") }
+        if eq_bytes(e, b"iexcl") { return .Some("¡") }
+        if eq_bytes(e, b"ldquo") { return .Some("“") }
+        if eq_bytes(e, b"rdquo") { return .Some("”") }
+        if eq_bytes(e, b"lsquo") { return .Some("‘") }
+        if eq_bytes(e, b"rsquo") { return .Some("’") }
+        if eq_bytes(e, b"pound") { return .Some("£") }
+        if eq_bytes(e, b"trade") { return .Some("™") }
+        if eq_bytes(e, b"times") { return .Some("×") }
         return .None
     }
     if n == 6 {
-        if eq_bytes(e, b"aacute") {
-            return .Some("á")
-        }
-        if eq_bytes(e, b"eacute") {
-            return .Some("é")
-        }
-        if eq_bytes(e, b"iacute") {
-            return .Some("í")
-        }
-        if eq_bytes(e, b"oacute") {
-            return .Some("ó")
-        }
-        if eq_bytes(e, b"uacute") {
-            return .Some("ú")
-        }
-        if eq_bytes(e, b"ntilde") {
-            return .Some("ñ")
-        }
-        if eq_bytes(e, b"Aacute") {
-            return .Some("Á")
-        }
-        if eq_bytes(e, b"Eacute") {
-            return .Some("É")
-        }
-        if eq_bytes(e, b"Iacute") {
-            return .Some("Í")
-        }
-        if eq_bytes(e, b"Oacute") {
-            return .Some("Ó")
-        }
-        if eq_bytes(e, b"Uacute") {
-            return .Some("Ú")
-        }
-        if eq_bytes(e, b"Ntilde") {
-            return .Some("Ñ")
-        }
-        if eq_bytes(e, b"iquest") {
-            return .Some("¿")
-        }
-        if eq_bytes(e, b"hellip") {
-            return .Some("…")
-        }
-        if eq_bytes(e, b"middot") {
-            return .Some("·")
-        }
-        if eq_bytes(e, b"divide") {
-            return .Some("÷")
-        }
-        if eq_bytes(e, b"plusmn") {
-            return .Some("±")
-        }
-        if eq_bytes(e, b"ccedil") {
-            return .Some("ç")
-        }
-        if eq_bytes(e, b"Ccedil") {
-            return .Some("Ç")
-        }
+        if eq_bytes(e, b"aacute") { return .Some("á") }
+        if eq_bytes(e, b"eacute") { return .Some("é") }
+        if eq_bytes(e, b"iacute") { return .Some("í") }
+        if eq_bytes(e, b"oacute") { return .Some("ó") }
+        if eq_bytes(e, b"uacute") { return .Some("ú") }
+        if eq_bytes(e, b"ntilde") { return .Some("ñ") }
+        if eq_bytes(e, b"Aacute") { return .Some("Á") }
+        if eq_bytes(e, b"Eacute") { return .Some("É") }
+        if eq_bytes(e, b"Iacute") { return .Some("Í") }
+        if eq_bytes(e, b"Oacute") { return .Some("Ó") }
+        if eq_bytes(e, b"Uacute") { return .Some("Ú") }
+        if eq_bytes(e, b"Ntilde") { return .Some("Ñ") }
+        if eq_bytes(e, b"iquest") { return .Some("¿") }
+        if eq_bytes(e, b"hellip") { return .Some("…") }
+        if eq_bytes(e, b"middot") { return .Some("·") }
+        if eq_bytes(e, b"divide") { return .Some("÷") }
+        if eq_bytes(e, b"plusmn") { return .Some("±") }
+        if eq_bytes(e, b"ccedil") { return .Some("ç") }
+        if eq_bytes(e, b"Ccedil") { return .Some("Ç") }
         return .None
     }
     .None
@@ -572,71 +617,126 @@ priv fn decode_attr_value(b: [u8], mut scratch: std.bytes.Bytes) -> str {
     std.text.from_utf8_lossy(scratch.view_of())
 }
 
-priv fn normalize_whitespace_bytes(b: [u8]) -> str {
-    let n = b.len()
-    let start: u64 = 0
-    while start < n && is_ascii_space(b[start]) {
-        start += 1
+priv fn check_breadcrumb_attr_val(attr_name: [u8], val: [u8], mut scratch: std.bytes.Bytes) -> bool {
+    let alen = attr_name.len()
+    let kind: u8 = if alen == 2 && eq_ascii_ci(attr_name, b"id") {
+        1
+    } else if alen == 5 && eq_ascii_ci(attr_name, b"class") {
+        1
+    } else if alen == 8 && eq_ascii_ci(attr_name, b"itemtype") {
+        2
+    } else if alen == 10 && eq_ascii_ci(attr_name, b"aria-label") {
+        3
+    } else {
+        0
     }
-    let end = n
-    while end > start && is_ascii_space(b[end - 1]) {
-        end -= 1
+    if kind == 0 || val.is_empty() {
+        return false
     }
-    if start >= end {
-        return ""
+    let first_amp = std.bytes.find_byte(val, 0, val.len(), 38)
+    let vb: [u8] = if first_amp == val.len() {
+        val
+    } else {
+        scratch.clear()
+        scratch.reserve(val.len())
+        decode_entities_into(val, first_amp, mut scratch)
+        scratch.view_of()
     }
-    let needs_collapse = false
-    let prev_space = false
-    for i in start..end {
-        let c = b[i]
-        if is_ascii_space(c) {
-            if c != 32 || prev_space {
-                needs_collapse = true
-                break
-            }
-            prev_space = true
-        } else {
-            prev_space = false
-        }
+    if kind == 1 {
+        contains_ascii_ci(vb, b"breadcrumb")
+    } else if kind == 2 {
+        contains_ascii_ci(vb, b"breadcrumblist")
+    } else {
+        contains_ascii_ci(vb, b"breadcrumb") || contains_ascii_ci(vb, b"migas")
     }
-    if !needs_collapse {
-        return std.text.from_utf8_lossy(b[start..end])
-    }
-    let out = std.bytes.Bytes.with_capacity(end - start)
-    let in_space = false
-    for i in start..end {
-        let c = b[i]
-        if is_ascii_space(c) {
-            if !in_space {
-                out.push_byte(32)
-                in_space = true
-            }
-        } else {
-            out.push_byte(c)
-            in_space = false
-        }
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
 }
 
-priv fn count_words_bytes(b: [u8]) -> u64 {
+priv fn push_collapsed_ws(mut buf: std.bytes.Bytes, chunk: [u8], mut pending_space: bool) {
+    let n = chunk.len()
+    let i: u64 = 0
+    while i < n {
+        if is_ascii_space(chunk[i]) {
+            if !buf.is_empty() {
+                pending_space = true
+            }
+            i += 1
+            while i < n && is_ascii_space(chunk[i]) {
+                i += 1
+            }
+        } else {
+            if pending_space {
+                buf.push_byte(32)
+                pending_space = false
+            }
+            let start = i
+            i += 1
+            while i < n {
+                let c = chunk[i]
+                if is_ascii_space(c) {
+                    // Keep normal single-spaced prose in one contiguous slice copy.
+                    if c == 32 && i + 1 < n && !is_ascii_space(chunk[i + 1]) {
+                        i += 2
+                        continue
+                    }
+                    break
+                }
+                i += 1
+            }
+            buf.push_bytes(chunk[start..i])
+        }
+    }
+}
+
+priv fn take_buf_str(mut buf: std.bytes.Bytes, mut pending_space: bool) -> str {
+    let s = if buf.is_empty() {
+        ""
+    } else {
+        std.text.from_utf8_lossy(buf.view_of())
+    }
+    buf.clear()
+    pending_space = false
+    s
+}
+
+priv fn count_words_stream(b: [u8], mut words: u64, mut in_word: bool) {
     let n = b.len()
-    let count: u64 = 0
-    let in_word = false
     for i in 0..n {
         if is_ascii_space(b[i]) {
             in_word = false
         } else if !in_word {
-            count += 1
+            words += 1
             in_word = true
         }
     }
-    count
 }
 
-priv fn find_closing_raw_tag(hb: [u8], start: u64, tag_name: str) -> u64 {
+priv fn raw_close_needle(kind: u8) -> [u8] {
+    if kind == TAG_SCRIPT { b"</script" }
+    else if kind == TAG_STYLE { b"</style" }
+    else if kind == TAG_NOSCRIPT { b"</noscript" }
+    else if kind == TAG_SVG { b"</svg" }
+    else { b"</template" }
+}
+
+priv fn find_closing_raw_tag(hb: [u8], start: u64, kind: u8) -> u64 {
     let n = hb.len()
-    let tb: [u8] = tag_name
+    let needle = raw_close_needle(kind)
+    let nlen = needle.len()
+    // Fast SIMD path: lowercase closing tag (99.99% of HTML)
+    let pos = start
+    while pos < n {
+        let hit = std.bytes.find(hb, pos, n, needle)
+        if hit == n {
+            break
+        }
+        let after = hit + nlen
+        if after == n || !is_tag_name_char(hb[after]) {
+            return hit
+        }
+        pos = hit + 1
+    }
+    // Fallback: case-insensitive scan for uppercase/mixed-case closing tags
+    let tb = raw_tag_bytes(kind)
     let tlen = tb.len()
     let i = start
     while i < n {
@@ -692,7 +792,6 @@ priv fn parse_tag(
     mut attrs: Vec<HtmlAttr>,
     mut scratch: std.bytes.Bytes,
 ) -> Option<ParsedTag> {
-    attrs.clear()
     let n = hb.len()
     let i = start + 1
     if i >= n {
@@ -710,10 +809,82 @@ priv fn parse_tag(
     if i == name_start {
         return .None
     }
-    let name = slice_to_ascii_lower(hb[name_start..i], mut scratch)
-    let keep_all_attrs = !is_closing && tag_needs_attrs(name)
-    let check_bc_attrs = !is_closing && !keep_all_attrs && need_breadcrumbs
+    let kind = classify_tag(hb[name_start..i])
+
+    // Fast path for closing tags: 99.99% end immediately with '>'.
+    if is_closing {
+        let next_pos = if i < n && hb[i] == 62 { i + 1 } else { skip_past_gt(hb, i) }
+        return .Some(ParsedTag {
+            kind: kind,
+            is_closing: true,
+            self_closing: false,
+            found_breadcrumb: false,
+            next_pos: next_pos,
+        })
+    }
+
+    // Fast path for attribute-less opening tags like <p>, <div>, <li>, <span>, <tr>.
+    if i < n && hb[i] == 62 {
+        if tag_needs_attrs(kind) && !attrs.is_empty() {
+            attrs.clear()
+        }
+        return .Some(ParsedTag {
+            kind: kind,
+            is_closing: false,
+            self_closing: false,
+            found_breadcrumb: false,
+            next_pos: i + 1,
+        })
+    }
+
+    let want_attrs = tag_needs_attrs(kind)
+    if want_attrs && !attrs.is_empty() {
+        attrs.clear()
+    }
     let self_closing = false
+    let found_breadcrumb = false
+
+    // Fast path for opening tags that need neither attributes nor breadcrumb checks.
+    if !want_attrs && !need_breadcrumbs {
+        while i < n {
+            let b = hb[i]
+            if b == 62 {
+                i += 1
+                break
+            }
+            if b == 47 {
+                self_closing = true
+                i += 1
+                if i < n && hb[i] == 62 {
+                    i += 1
+                    break
+                }
+                continue
+            }
+            if b == 61 {
+                i += 1
+                while i < n && is_ascii_space(hb[i]) {
+                    i += 1
+                }
+                if i < n && (hb[i] == 34 || hb[i] == 39) {
+                    let quote = hb[i]
+                    i = std.bytes.find_byte(hb, i + 1, n, quote)
+                    if i < n {
+                        i += 1
+                    }
+                }
+                continue
+            }
+            i += 1
+        }
+        return .Some(ParsedTag {
+            kind: kind,
+            is_closing: false,
+            self_closing: self_closing,
+            found_breadcrumb: false,
+            next_pos: i,
+        })
+    }
 
     while i < n {
         while i < n && is_ascii_space(hb[i]) {
@@ -775,21 +946,29 @@ priv fn parse_tag(
                 has_val = true
             }
         }
-        if keep_all_attrs || (check_bc_attrs && is_breadcrumb_attr(hb[attr_start..attr_end])) {
-            let attr_name = slice_to_ascii_lower(hb[attr_start..attr_end], mut scratch)
-            let attr_val = if has_val && val_end > val_start {
-                decode_attr_value(hb[val_start..val_end], mut scratch)
-            } else {
-                ""
+        let aname_b: [u8] = hb[attr_start..attr_end]
+        if need_breadcrumbs && !found_breadcrumb && has_val && val_end > val_start {
+            if check_breadcrumb_attr_val(aname_b, hb[val_start..val_end], mut scratch) {
+                found_breadcrumb = true
             }
-            attrs.push(HtmlAttr { name: move attr_name, value: move attr_val })
+        }
+        if want_attrs {
+            if match_wanted_attr(kind, aname_b) is .Some(attr_name) {
+                let attr_val = if has_val && val_end > val_start {
+                    decode_attr_value(hb[val_start..val_end], mut scratch)
+                } else {
+                    ""
+                }
+                attrs.push(HtmlAttr { name: move attr_name, value: move attr_val })
+            }
         }
     }
 
     .Some(ParsedTag {
-        name: move name,
-        is_closing: is_closing,
+        kind: kind,
+        is_closing: false,
         self_closing: self_closing,
+        found_breadcrumb: found_breadcrumb,
         next_pos: i,
     })
 }
@@ -862,30 +1041,6 @@ priv fn is_external_href(href: str, base_host: str) -> bool {
     !eq_ascii_ci(hb[host_start..end], base_host)
 }
 
-priv fn attrs_indicate_breadcrumbs(attrs: Vec<HtmlAttr>) -> bool {
-    let n = attrs.len()
-    for i in 0..n {
-        let name = attrs[i].name
-        if name == "aria-label" {
-            let vb: [u8] = attrs[i].value
-            if contains_ascii_ci(vb, b"breadcrumb") || contains_ascii_ci(vb, b"migas") {
-                return true
-            }
-        } else if name == "class" || name == "id" {
-            let vb: [u8] = attrs[i].value
-            if contains_ascii_ci(vb, b"breadcrumb") {
-                return true
-            }
-        } else if name == "itemtype" {
-            let vb: [u8] = attrs[i].value
-            if contains_ascii_ci(vb, b"breadcrumblist") {
-                return true
-            }
-        }
-    }
-    false
-}
-
 pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let hb: [u8] = html
     let n = hb.len()
@@ -903,29 +1058,43 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let og_url = ""
     let twitter_card = ""
     let headings: Vec<Heading> = Vec.with_capacity(16)
-    let images: Vec<ImageInfo> = Vec.with_capacity(16)
-    let links: Vec<LinkInfo> = Vec.with_capacity(32)
+    let images: Vec<ImageInfo> = Vec.with_capacity(if n > 32768 { 48 } else { 16 })
+    let links: Vec<LinkInfo> = Vec.with_capacity(if n > 32768 { 128 } else { 32 })
     let hreflang_links: Vec<HreflangLink> = []
     let markdown_alternate = ""
     let json_ld_blocks: Vec<str> = []
     let paragraphs: Vec<str> = Vec.with_capacity(24)
     let has_breadcrumbs = false
+    let scan_breadcrumbs = if n < 4096 {
+        true
+    } else {
+        std.bytes.find(hb, 0, n, b"crumb") < n
+            || std.bytes.find(hb, 0, n, b"migas") < n
+            || std.bytes.find(hb, 0, n, b"CRUMB") < n
+            || std.bytes.find(hb, 0, n, b"MIGAS") < n
+            || std.bytes.find(hb, 0, n, b"&#") < n
+    }
     let list_count: u64 = 0
     let table_count: u64 = 0
     let section_word_counts: Vec<u64> = Vec.with_capacity(16)
 
-    let body_cap = if n > 512 { n / 2 } else { n }
-    let sec_cap = if n > 1024 { n / 4 } else { 256 }
+    let body_cap = if n > 16384 { 16384 } else if n > 512 { n / 4 } else { n }
     let body_buf = std.bytes.Bytes.with_capacity(body_cap)
-    let section_buf = std.bytes.Bytes.with_capacity(sec_cap)
+    let body_pending_space = false
+    let section_words: u64 = 0
+    let section_in_word = false
     let title_buf = std.bytes.Bytes.with_capacity(128)
+    let title_pending_space = false
     let heading_buf = std.bytes.Bytes.with_capacity(128)
+    let heading_pending_space = false
     let para_buf = std.bytes.Bytes.with_capacity(512)
+    let para_pending_space = false
     let link_buf = std.bytes.Bytes.with_capacity(128)
-    let link_section_buf = std.bytes.Bytes.with_capacity(256)
-    let text_scratch = std.bytes.Bytes.with_capacity(512)
+    let link_pending_space = false
+    let link_section_buf = std.bytes.Bytes.with_capacity(128)
+    let text_scratch = std.bytes.Bytes.with_capacity(256)
     let tag_scratch = std.bytes.Bytes.with_capacity(128)
-    let tag_attrs: Vec<HtmlAttr> = Vec.with_capacity(8)
+    let tag_attrs: Vec<HtmlAttr> = Vec.with_capacity(6)
 
     let in_head = false
     let in_title = false
@@ -935,38 +1104,46 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let link_is_card = false
     let link_href = ""
     let link_rel = ""
-    let chrome_stack: Vec<str> = Vec.with_capacity(4)
+    let chrome_stack: Vec<u8> = Vec.with_capacity(4)
     let structured_depth: u64 = 0
 
     let i: u64 = 0
     while i < n {
         if hb[i] == 60 {
-            if matches_at_bytes(hb, i, b"<!--") {
-                let end_comment = std.bytes.find(hb, i + 4, n, b"-->")
-                i = if end_comment < n { end_comment + 3 } else { n }
-                continue
-            }
-            if matches_at_bytes(hb, i, b"<![CDATA[") {
-                let end_cd = std.bytes.find(hb, i + 9, n, b"]]>")
-                i = if end_cd < n { end_cd + 3 } else { n }
-                continue
-            }
-            if i + 2 <= n && (hb[i + 1] == 33 || hb[i + 1] == 63) {
-                i = skip_past_gt(hb, i + 2)
-                continue
+            if i + 1 < n {
+                let b1 = hb[i + 1]
+                if b1 == 33 {
+                    if matches_at_bytes(hb, i, b"<!--") {
+                        let end_comment = std.bytes.find(hb, i + 4, n, b"-->")
+                        i = if end_comment < n { end_comment + 3 } else { n }
+                        continue
+                    }
+                    if matches_at_bytes(hb, i, b"<![CDATA[") {
+                        let end_cd = std.bytes.find(hb, i + 9, n, b"]]>")
+                        i = if end_cd < n { end_cd + 3 } else { n }
+                        continue
+                    }
+                    i = skip_past_gt(hb, i + 2)
+                    continue
+                }
+                if b1 == 63 {
+                    i = skip_past_gt(hb, i + 2)
+                    continue
+                }
             }
 
-            if parse_tag(hb, i, !has_breadcrumbs, mut tag_attrs, mut tag_scratch) is .Some(tag) {
+            if parse_tag(hb, i, scan_breadcrumbs && !has_breadcrumbs, mut tag_attrs, mut tag_scratch) is .Some(tag) {
                 i = tag.next_pos
+                let k = tag.kind
 
                 if !tag.is_closing {
-                    if tag.name == "script" || tag.name == "style" || tag.name == "noscript" || tag.name == "svg" || tag.name == "template" {
+                    if k >= TAG_SCRIPT && k <= TAG_TEMPLATE {
                         if !tag.self_closing {
                             let raw_start = i
-                            let raw_end = find_closing_raw_tag(hb, raw_start, tag.name)
-                            if tag.name == "script" {
-                                if get_attr(tag_attrs, "type") is .Some(script_type) {
-                                    let low_type = to_ascii_lower(script_type.trim())
+                            let raw_end = find_closing_raw_tag(hb, raw_start, k)
+                            if k == TAG_SCRIPT {
+                                if take_attr(mut tag_attrs, "type") is .Some(script_type) {
+                                    let low_type = to_ascii_lower(trim_owned(move script_type))
                                     if low_type.starts_with("application/ld+json") {
                                         let json_text = html[raw_start..raw_end].trim()
                                         if !json_text.is_empty() {
@@ -983,46 +1160,47 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         continue
                     }
 
-                    if !has_breadcrumbs && attrs_indicate_breadcrumbs(tag_attrs) {
+                    if tag.found_breadcrumb {
                         has_breadcrumbs = true
                     }
 
-                    if is_non_prose_tag(tag.name) && !tag.self_closing {
-                        let dup_option = tag.name == "option"
+                    if is_non_prose_tag(k) && !tag.self_closing {
+                        let dup_option = k == TAG_OPTION
                             && !chrome_stack.is_empty()
-                            && chrome_stack[chrome_stack.len() - 1] == "option"
+                            && chrome_stack[chrome_stack.len() - 1] == TAG_OPTION
                         if !dup_option {
-                            chrome_stack.push(tag.name.clone())
+                            chrome_stack.push(k)
                         }
                     }
 
                     let in_chrome = !chrome_stack.is_empty()
-                    if in_link && is_card_child_tag(tag.name) {
+                    if in_link && is_card_child_tag(k) {
                         link_is_card = true
                     }
 
-                    if tag.name == "html" && lang.is_empty() {
-                        if get_attr(tag_attrs, "lang") is .Some(l) {
-                            lang = l.trim()
+                    if k == TAG_HTML && lang.is_empty() {
+                        if take_attr(mut tag_attrs, "lang") is .Some(l) {
+                            lang = trim_owned(move l)
                         }
-                    } else if tag.name == "head" {
+                    } else if k == TAG_HEAD {
                         in_head = true
-                    } else if tag.name == "body" {
+                    } else if k == TAG_BODY {
                         in_head = false
-                    } else if tag.name == "title" {
+                    } else if k == TAG_TITLE {
                         in_title = true
                         title_buf.clear()
-                    } else if tag.name == "meta" {
-                        let content = get_attr(tag_attrs, "content") ?? ""
-                        let content_trimmed = content.trim()
+                        title_pending_space = false
+                    } else if k == TAG_META {
+                        let content = take_attr(mut tag_attrs, "content") ?? ""
+                        let content_trimmed = trim_owned(move content)
                         if charset.is_empty() {
-                            if get_attr(tag_attrs, "charset") is .Some(cs) {
-                                let cs_t = cs.trim()
+                            if take_attr(mut tag_attrs, "charset") is .Some(cs) {
+                                let cs_t = trim_owned(move cs)
                                 if !cs_t.is_empty() {
                                     charset = cs_t
                                 }
-                            } else if get_attr(tag_attrs, "http-equiv") is .Some(he) {
-                                if to_ascii_lower(he.trim()) == "content-type" {
+                            } else if take_attr(mut tag_attrs, "http-equiv") is .Some(he) {
+                                if to_ascii_lower(trim_owned(move he)) == "content-type" {
                                     let low_c = to_ascii_lower(content_trimmed)
                                     let idx = low_c.find("charset=") catch { NotFound => low_c.len() }
                                     if idx + 8 < low_c.len() {
@@ -1036,8 +1214,8 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                                 }
                             }
                         }
-                        if get_attr(tag_attrs, "name") is .Some(mname) {
-                            let low_name = to_ascii_lower(mname.trim())
+                        if take_attr(mut tag_attrs, "name") is .Some(mname) {
+                            let low_name = to_ascii_lower(trim_owned(move mname))
                             if low_name == "description" && meta_description.is_empty() {
                                 meta_description = content_trimmed.clone()
                             } else if low_name == "robots" && meta_robots.is_empty() {
@@ -1056,8 +1234,8 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                                 og_url = content_trimmed.clone()
                             }
                         }
-                        if get_attr(tag_attrs, "property") is .Some(prop) {
-                            let low_prop = to_ascii_lower(prop.trim())
+                        if take_attr(mut tag_attrs, "property") is .Some(prop) {
+                            let low_prop = to_ascii_lower(trim_owned(move prop))
                             if low_prop == "og:title" && og_title.is_empty() {
                                 og_title = content_trimmed.clone()
                             } else if low_prop == "og:description" && og_description.is_empty() {
@@ -1068,132 +1246,137 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                                 og_url = content_trimmed.clone()
                             }
                         }
-                    } else if tag.name == "link" {
-                        if get_attr(tag_attrs, "rel") is .Some(rel_val) {
-                            if has_rel_token(rel_val, "canonical") && canonical.is_empty() {
-                                if get_attr(tag_attrs, "href") is .Some(href_val) {
-                                    canonical = href_val.trim()
+                    } else if k == TAG_LINK {
+                        if take_attr(mut tag_attrs, "rel") is .Some(rel_val) {
+                            let is_canon = has_rel_token(rel_val, "canonical") && canonical.is_empty()
+                            let is_alt = has_rel_token(rel_val, "alternate")
+                            if is_canon || is_alt {
+                                let href_opt = take_attr(mut tag_attrs, "href")
+                                let href_trimmed = if href_opt is .Some(hv) { trim_owned(move hv) } else { "" }
+                                if is_canon && !href_trimmed.is_empty() {
+                                    canonical = href_trimmed.clone()
                                 }
-                            }
-                            if has_rel_token(rel_val, "alternate") {
-                                if get_attr(tag_attrs, "hreflang") is .Some(hl_val) {
-                                    let hl = hl_val.trim()
-                                    let href_str = (get_attr(tag_attrs, "href") ?? "").trim()
-                                    if !hl.is_empty() || !href_str.is_empty() {
-                                        hreflang_links.push(HreflangLink { lang: move hl, href: move href_str })
+                                if is_alt {
+                                    if take_attr(mut tag_attrs, "hreflang") is .Some(hl_val) {
+                                        let hl = trim_owned(move hl_val)
+                                        if !hl.is_empty() || !href_trimmed.is_empty() {
+                                            hreflang_links.push(HreflangLink { lang: move hl, href: href_trimmed.clone() })
+                                        }
                                     }
-                                }
-                                if markdown_alternate.is_empty() {
-                                    if get_attr(tag_attrs, "type") is .Some(tval) {
-                                        if to_ascii_lower(tval.trim()).starts_with("text/markdown") {
-                                            let href_str = (get_attr(tag_attrs, "href") ?? "").trim()
-                                            if !href_str.is_empty() {
-                                                markdown_alternate = href_str
+                                    if markdown_alternate.is_empty() {
+                                        if take_attr(mut tag_attrs, "type") is .Some(tval) {
+                                            if to_ascii_lower(trim_owned(move tval)).starts_with("text/markdown") {
+                                                if !href_trimmed.is_empty() {
+                                                    markdown_alternate = move href_trimmed
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    } else if tag.name == "img" {
-                        let src = (get_attr(tag_attrs, "src") ?? "").trim()
+                    } else if k == TAG_IMG {
+                        let src = trim_owned(take_attr(mut tag_attrs, "src") ?? "")
                         let has_a = has_attr(tag_attrs, "alt")
-                        let alt = (get_attr(tag_attrs, "alt") ?? "").trim()
+                        let alt = trim_owned(take_attr(mut tag_attrs, "alt") ?? "")
                         images.push(ImageInfo { src: move src, alt: move alt, has_alt: has_a })
-                    } else if tag.name == "a" {
-                        if get_attr(tag_attrs, "href") is .Some(href_val) {
+                    } else if k == TAG_A {
+                        if take_attr(mut tag_attrs, "href") is .Some(href_val) {
                             in_link = true
                             link_is_card = false
-                            link_href = href_val.trim()
-                            link_rel = (get_attr(tag_attrs, "rel") ?? "").trim()
+                            link_href = trim_owned(move href_val)
+                            link_rel = trim_owned(take_attr(mut tag_attrs, "rel") ?? "")
                             link_buf.clear()
+                            link_pending_space = false
                             link_section_buf.clear()
                         }
-                    } else if tag.name == "p" {
+                    } else if k == TAG_P {
                         if !in_chrome && !link_is_card {
                             if in_paragraph {
-                                let ptxt = normalize_whitespace_bytes(para_buf.view_of())
+                                let ptxt = take_buf_str(mut para_buf, mut para_pending_space)
                                 if !ptxt.is_empty() {
                                     paragraphs.push(move ptxt)
                                 }
                             }
                             in_paragraph = true
                             para_buf.clear()
+                            para_pending_space = false
                         }
-                    } else if tag.name == "ul" || tag.name == "ol" {
+                    } else if k == TAG_UL || k == TAG_OL {
                         list_count += 1
-                    } else if tag.name == "table" {
+                    } else if k == TAG_TABLE {
                         table_count += 1
                         if !tag.self_closing {
                             structured_depth += 1
                         }
-                    } else if tag.name == "dl" {
+                    } else if k == TAG_DL {
                         if !tag.self_closing {
                             structured_depth += 1
                         }
                     } else {
-                        let hlevel = heading_level(tag.name)
+                        let hlevel = heading_level_of(k)
                         if hlevel > 0 {
                             if !in_chrome && !link_is_card {
-                                let sec_words = count_words_bytes(section_buf.view_of())
-                                if sec_words > 0 {
-                                    section_word_counts.push(sec_words)
+                                if section_words > 0 {
+                                    section_word_counts.push(section_words)
                                 }
-                                section_buf.clear()
+                                section_words = 0
+                                section_in_word = false
                             }
                             active_heading_level = hlevel
                             heading_buf.clear()
+                            heading_pending_space = false
                         }
                     }
 
-                    if !in_head && !in_chrome && is_block_tag(tag.name) {
-                        body_buf.push_byte(32)
+                    if !in_head && !in_chrome && is_block_tag(k) {
+                        if !body_buf.is_empty() {
+                            body_pending_space = true
+                        }
                         if structured_depth == 0 && !link_is_card {
                             if in_link {
                                 link_section_buf.push_byte(32)
                             } else {
-                                section_buf.push_byte(32)
+                                section_in_word = false
                             }
                         }
                     }
-                    if tag.self_closing && is_void_element(tag.name) {
-                        // already handled above
-                    }
                 } else {
-                    if is_non_prose_tag(tag.name) {
-                        pop_chrome_tag(mut chrome_stack, tag.name)
+                    if is_non_prose_tag(k) {
+                        pop_chrome_tag(mut chrome_stack, k)
                     }
-                    if (tag.name == "table" || tag.name == "dl") && structured_depth > 0 {
+                    if (k == TAG_TABLE || k == TAG_DL) && structured_depth > 0 {
                         structured_depth -= 1
                     }
                     let in_chrome = !chrome_stack.is_empty()
-                    if in_link && is_card_child_tag(tag.name) {
+                    if in_link && is_card_child_tag(k) {
                         link_is_card = true
                     }
 
-                    if tag.name == "head" {
+                    if k == TAG_HEAD {
                         in_head = false
-                    } else if tag.name == "title" {
+                    } else if k == TAG_TITLE {
                         if in_title && title.is_empty() {
-                            title = normalize_whitespace_bytes(title_buf.view_of())
+                            title = take_buf_str(mut title_buf, mut title_pending_space)
+                        } else {
+                            title_buf.clear()
+                            title_pending_space = false
                         }
                         in_title = false
-                        title_buf.clear()
-                    } else if tag.name == "p" {
+                    } else if k == TAG_P {
                         if !in_chrome && !link_is_card && in_paragraph {
-                            let ptxt = normalize_whitespace_bytes(para_buf.view_of())
+                            let ptxt = take_buf_str(mut para_buf, mut para_pending_space)
                             if !ptxt.is_empty() {
                                 paragraphs.push(move ptxt)
                             }
                             in_paragraph = false
-                            para_buf.clear()
                         }
-                    } else if tag.name == "a" {
+                    } else if k == TAG_A {
                         if in_link {
                             if !link_is_card && !link_section_buf.is_empty() {
-                                section_buf.push_bytes(link_section_buf.view_of())
+                                count_words_stream(link_section_buf.view_of(), mut section_words, mut section_in_word)
                             }
-                            let ltxt = normalize_whitespace_bytes(link_buf.view_of())
+                            let ltxt = take_buf_str(mut link_buf, mut link_pending_space)
                             let ext = is_external_href(link_href, base_host)
                             links.push(LinkInfo {
                                 href: std.mem.replace(mut link_href, ""),
@@ -1203,28 +1386,28 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                             })
                             in_link = false
                             link_is_card = false
-                            link_buf.clear()
                             link_section_buf.clear()
                         }
                     } else {
-                        let hlevel = heading_level(tag.name)
+                        let hlevel = heading_level_of(k)
                         if hlevel > 0 && active_heading_level == hlevel {
-                            let htxt = normalize_whitespace_bytes(heading_buf.view_of())
+                            let htxt = take_buf_str(mut heading_buf, mut heading_pending_space)
                             if !htxt.is_empty() {
                                 headings.push(Heading { level: hlevel, text: move htxt })
                             }
                             active_heading_level = 0
-                            heading_buf.clear()
                         }
                     }
 
-                    if !in_head && !in_chrome && is_block_tag(tag.name) {
-                        body_buf.push_byte(32)
+                    if !in_head && !in_chrome && is_block_tag(k) {
+                        if !body_buf.is_empty() {
+                            body_pending_space = true
+                        }
                         if structured_depth == 0 && !link_is_card {
                             if in_link {
                                 link_section_buf.push_byte(32)
                             } else {
-                                section_buf.push_byte(32)
+                                section_in_word = false
                             }
                         }
                     }
@@ -1249,55 +1432,92 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         }
 
         let raw: [u8] = hb[text_start..i]
-        let amp = std.bytes.find_byte(raw, 0, raw.len(), 38)
-        let chunk: [u8] = if amp == raw.len() {
+        let rlen = raw.len()
+        // Fast path for whitespace-only text nodes between tags (very common in formatted HTML)
+        let first_non_ws: u64 = 0
+        while first_non_ws < rlen && is_ascii_space(raw[first_non_ws]) {
+            first_non_ws += 1
+        }
+        if first_non_ws == rlen {
+            if want_title {
+                if !title_buf.is_empty() {
+                    title_pending_space = true
+                }
+            } else {
+                if want_body {
+                    if !body_buf.is_empty() {
+                        body_pending_space = true
+                    }
+                    if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
+                        if in_link {
+                            link_section_buf.push_byte(32)
+                        } else {
+                            section_in_word = false
+                        }
+                    }
+                    if in_paragraph && !link_is_card && !para_buf.is_empty() {
+                        para_pending_space = true
+                    }
+                }
+                if want_heading && !heading_buf.is_empty() {
+                    heading_pending_space = true
+                }
+                if want_link && !link_buf.is_empty() {
+                    link_pending_space = true
+                }
+            }
+            continue
+        }
+
+        let amp = std.bytes.find_byte(raw, first_non_ws, rlen, 38)
+        let chunk: [u8] = if amp == rlen {
             raw
         } else {
             text_scratch.clear()
-            text_scratch.reserve(raw.len())
+            text_scratch.reserve(rlen)
             decode_entities_into(raw, amp, mut text_scratch)
             text_scratch.view_of()
         }
 
         if want_title {
-            title_buf.push_bytes(chunk)
+            push_collapsed_ws(mut title_buf, chunk, mut title_pending_space)
         } else {
             if want_body {
-                body_buf.push_bytes(chunk)
+                push_collapsed_ws(mut body_buf, chunk, mut body_pending_space)
                 if active_heading_level == 0 && structured_depth == 0 && !link_is_card {
                     if in_link {
                         link_section_buf.push_bytes(chunk)
                     } else {
-                        section_buf.push_bytes(chunk)
+                        count_words_stream(chunk, mut section_words, mut section_in_word)
                     }
                 }
                 if in_paragraph && !link_is_card {
-                    para_buf.push_bytes(chunk)
+                    push_collapsed_ws(mut para_buf, chunk, mut para_pending_space)
                 }
             }
             if want_heading {
-                heading_buf.push_bytes(chunk)
+                push_collapsed_ws(mut heading_buf, chunk, mut heading_pending_space)
             }
             if want_link {
-                link_buf.push_bytes(chunk)
+                push_collapsed_ws(mut link_buf, chunk, mut link_pending_space)
             }
         }
     }
 
     if in_paragraph {
-        let ptxt = normalize_whitespace_bytes(para_buf.view_of())
+        let ptxt = take_buf_str(mut para_buf, mut para_pending_space)
         if !ptxt.is_empty() {
             paragraphs.push(move ptxt)
         }
     }
     if active_heading_level > 0 {
-        let htxt = normalize_whitespace_bytes(heading_buf.view_of())
+        let htxt = take_buf_str(mut heading_buf, mut heading_pending_space)
         if !htxt.is_empty() {
             headings.push(Heading { level: active_heading_level, text: move htxt })
         }
     }
     if in_link {
-        let ltxt = normalize_whitespace_bytes(link_buf.view_of())
+        let ltxt = take_buf_str(mut link_buf, mut link_pending_space)
         let ext = is_external_href(link_href, base_host)
         links.push(LinkInfo {
             href: std.mem.replace(mut link_href, ""),
@@ -1306,12 +1526,15 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
             is_external: ext,
         })
     }
-    let final_sec_words = count_words_bytes(section_buf.view_of())
-    if final_sec_words > 0 {
-        section_word_counts.push(final_sec_words)
+    if section_words > 0 {
+        section_word_counts.push(section_words)
     }
 
-    let body_text = normalize_whitespace_bytes(body_buf.view_of())
+    let body_text = if body_buf.is_empty() {
+        ""
+    } else {
+        std.bytes.Bytes.into_str_lossy(move body_buf)
+    }
 
     HtmlDocument {
         title: move title,

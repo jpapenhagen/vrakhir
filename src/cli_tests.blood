@@ -213,7 +213,7 @@ test "cli_fetch_helpers_and_sitemap_extraction" {
 }
 
 test "cli_end_to_end_check_and_site_with_history" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("vrakhir-cli-")?
         defer { tmp.close() catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("failed to clean temp dir") } }
         let dir = tmp.path()
@@ -283,7 +283,7 @@ test "cli_subcommand_help_flags_exit_zero" {
         let txt = subcommand_help_text(sub)
         assert(txt.contains("vrakhir $sub"))
     }
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         for sub in subs {
             assert(run_cli([sub.clone(), "--help"]) == 0)
             assert(run_cli([sub.clone(), "-h"]) == 0)

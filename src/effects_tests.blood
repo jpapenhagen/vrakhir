@@ -124,7 +124,7 @@ test "effects_memfs_read_optional_file_and_load_html" {
 }
 
 test "effects_memfs_stdio_run_cli_check_and_site_zero_disk_io" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
         provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
             std.sys.Fs.make_dir_all("/static-site/guides")?
             let home_html = effects_sample_html(

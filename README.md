@@ -17,17 +17,18 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 
 ## Performance
 
-`vrakhir` ships as a **~1.0 MB** stripped native binary with zero interpreter or runtime startup overhead.
+`vrakhir` ships as a **~1.5 MB** stripped native binary with zero interpreter or runtime startup overhead.
 
-Measured on a real 435 KB, 1,438-word page running all 31 SEO, readability, and AEO checks (`v0.1.1`):
+Measured on real 366 to 474 KB pages running all 31 SEO, readability, and AEO checks (`v0.1.2`):
 
 | Target | Wall time | Notes |
 | --- | --- | --- |
-| Local HTML file (`--no-save`) | **~1 ms** | Full parse, readability, JSON-LD, and SEO/AEO checks |
-| Live `localhost` URL (`--no-save`) | **~27 ms** | Dominated by HTTP response (~22 to 26 ms); `vrakhir` CPU is ~5 ms |
+| Local HTML file (`--no-save`) | **~0.7 ms** | Includes OS process startup + 424 KB file read; full parse, readability, JSON-LD, and SEO/AEO checks |
+| 30-page local site (`--max-pages 30 --no-save`) | **~7.7 ms** | **~0.26 ms/page** across 12.7 MB of HTML using parallel multi-core auditing |
+| Live `localhost` URL (`--no-save`) | **~27 ms** | Dominated by HTTP response (~22 to 26 ms); `vrakhir` CPU is ~4 ms |
 | Live `localhost` URL (with SQLite history) | **~35 ms** | Adds ~7 ms to record the run and compute diffs in `vrakhir.db` |
 
-Because a single-page check takes milliseconds instead of seconds, you can let your AI agent run `vrakhir` after every edit or save in its tight feedback loop without waiting on the tool.
+Because a single-page check takes under a millisecond and a 30-page site audit finishes in ~8 ms, you can let your AI agent run `vrakhir` after every edit or save in its tight feedback loop without waiting on the tool.
 
 ## Install
 
@@ -42,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/sergiotapia/vrakhir/master/install.
 Requires Blood (`v0.0.23+`), `curl`, and `sqlite3`:
 
 ```bash
-blood build --release --opt s --lto full -o ~/.local/bin/vrakhir
+blood build --release --opt 3 --lto full -o ~/.local/bin/vrakhir
 vrakhir --version
 ```
 

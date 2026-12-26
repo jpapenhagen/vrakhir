@@ -414,8 +414,7 @@ priv fn earliest_stemmed_word_pos(text_norm: str, cwords: Vec<str>) -> u64 {
             i += 1
         }
         if i > start {
-            let tok = std.text.from_utf8_lossy(b[start..i])
-            if cwords.contains(stem_token(tok)) {
+            if cwords.contains(stem_token(text_norm[start..i].clone())) {
                 return start
             }
         }
@@ -440,8 +439,7 @@ priv fn split_and_stem_words(norm: str) -> Vec<str> {
             i += 1
         }
         if i > start {
-            let tok = std.text.from_utf8_lossy(b[start..i])
-            out.push(stem_token(tok))
+            out.push(stem_token(norm[start..i].clone()))
         }
     }
     out
@@ -1458,6 +1456,27 @@ priv fn check_images(
 // ============================================================================
 
 priv fn is_generic_anchor(text: str) -> bool {
+    let b: [u8] = text
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c >= 128 {
+            break
+        }
+        let lc = c | 32
+        if (lc >= 97 && lc <= 122) || (c >= 48 && c <= 57) {
+            // Only a, c, h, l, m, r, t, v can start a generic anchor phrase.
+            if lc != 97 && lc != 99 && lc != 104 && lc != 108 && lc != 109 && lc != 114 && lc != 116 && lc != 118 {
+                return false
+            }
+            break
+        }
+        i += 1
+    }
+    if i >= n {
+        return false
+    }
     let norm = normalize_for_match(text)
     if norm.is_empty() {
         return false
@@ -1527,8 +1546,7 @@ priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
     let generic_anchors: Vec<str> = []
 
     for link in doc.links {
-        let href = link.href.trim()
-        if is_non_navigational_href(href) {
+        if is_non_navigational_href(link.href) {
             continue
         }
         if link.is_external {
@@ -1536,8 +1554,8 @@ priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
         } else {
             internal_count += 1
         }
-        if is_generic_anchor(link.text) {
-            if generic_anchors.len() < 5 {
+        if generic_anchors.len() < 5 && !link.text.is_empty() && link.text.len() <= 32 {
+            if is_generic_anchor(link.text) {
                 generic_anchors.push("'${link.text}'")
             }
         }
@@ -2363,69 +2381,222 @@ pub fn run_seo_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult>
 // Cross-Page Site SEO Checks
 // ============================================================================
 
-priv fn collapse_dot_segments(raw_path: str) -> str {
-    let segs: Vec<str> = []
-    for part in raw_path.split("/") {
-        if part.is_empty() || part == "." {
+priv fn is_canonical_lower_path(b: [u8]) -> bool {
+    let n = b.len()
+    if n == 0 || b[0] != 47 {
+        return false
+    }
+    if n == 1 {
+        return true
+    }
+    for i in 0..n {
+        let c = b[i]
+        if c >= 65 && c <= 90 {
+            return false
+        }
+        if c == 47 {
+            if i + 1 == n || b[i + 1] == 47 {
+                return false
+            }
+            if b[i + 1] == 46 {
+                if i + 2 == n || b[i + 2] == 47 {
+                    return false
+                }
+                if b[i + 2] == 46 && (i + 3 == n || b[i + 3] == 47) {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn collapse_dot_segments_bytes_lower(b: [u8]) -> str {
+    let n = b.len()
+    if is_canonical_lower_path(b) {
+        return std.text.from_utf8_lossy(b)
+    }
+    let seg_starts: Vec<u64> = Vec.with_capacity(8)
+    let seg_ends: Vec<u64> = Vec.with_capacity(8)
+    let i: u64 = 0
+    while i < n {
+        while i < n && b[i] == 47 {
+            i += 1
+        }
+        let start = i
+        while i < n && b[i] != 47 {
+            i += 1
+        }
+        let slen = i - start
+        if slen == 0 {
             continue
         }
-        if part == ".." {
-            if !segs.is_empty() {
-                let _popped: Option<str> = try segs.pop()
+        if slen == 1 && b[start] == 46 {
+            continue
+        }
+        if slen == 2 && b[start] == 46 && b[start + 1] == 46 {
+            if !seg_starts.is_empty() {
+                let _s: Option<u64> = try seg_starts.pop()
+                let _e: Option<u64> = try seg_ends.pop()
             }
             continue
         }
-        segs.push(part.clone())
+        seg_starts.push(start)
+        seg_ends.push(i)
     }
-    if segs.is_empty() {
-        "/"
-    } else {
-        "/${std.text.join(segs, "/")}"
+    let scount = seg_starts.len()
+    if scount == 0 {
+        return "/"
     }
+    let out = std.bytes.Bytes.with_capacity(n + 1)
+    for k in 0..scount {
+        out.push_byte(47)
+        let s = seg_starts[k]
+        let e = seg_ends[k]
+        for j in s..e {
+            let c = b[j]
+            if c >= 65 && c <= 90 {
+                out.push_byte(c + 32)
+            } else {
+                out.push_byte(c)
+            }
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn collapse_dot_segments(raw_path: str) -> str {
+    let b: [u8] = raw_path
+    if is_canonical_lower_path(b) {
+        return raw_path.clone()
+    }
+    collapse_dot_segments_bytes_lower(b)
 }
 
 pub fn normalize_site_path(url: str) -> str {
     let p = extract_url_path(url)
-    let low = to_ascii_lower(p.trim())
-    if low.is_empty() {
+    let b: [u8] = p
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && is_ascii_space(b[start]) {
+        start += 1
+    }
+    let end = n
+    while end > start && is_ascii_space(b[end - 1]) {
+        end -= 1
+    }
+    if start >= end {
         return "/"
     }
-    collapse_dot_segments(low)
+    collapse_dot_segments_bytes_lower(b[start..end])
+}
+
+priv fn starts_with_scheme_ci(b: [u8], lower_prefix: [u8]) -> bool {
+    let plen = lower_prefix.len()
+    if b.len() < plen {
+        return false
+    }
+    for i in 0..plen {
+        let c = b[i]
+        let lc = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if lc != lower_prefix[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_non_navigational_bytes(b: [u8]) -> bool {
+    let n = b.len()
+    if n == 0 || b[0] == 35 {
+        return true
+    }
+    let c0 = b[0]
+    let l0 = if c0 >= 65 && c0 <= 90 { c0 + 32 } else { c0 }
+    if l0 == 109 {
+        return starts_with_scheme_ci(b, b"mailto:")
+    }
+    if l0 == 116 {
+        return starts_with_scheme_ci(b, b"tel:")
+    }
+    if l0 == 106 {
+        return starts_with_scheme_ci(b, b"javascript:")
+    }
+    if l0 == 100 {
+        return starts_with_scheme_ci(b, b"data:")
+    }
+    if l0 == 115 {
+        return starts_with_scheme_ci(b, b"sms:")
+    }
+    false
 }
 
 pub fn resolve_site_path(src_path: str, raw_href: str) -> str {
-    let trimmed = raw_href.trim()
-    if is_non_navigational_href(trimmed) {
+    let b: [u8] = raw_href
+    let n = b.len()
+    let start: u64 = 0
+    while start < n && is_ascii_space(b[start]) {
+        start += 1
+    }
+    let end = n
+    while end > start && is_ascii_space(b[end - 1]) {
+        end -= 1
+    }
+    if start >= end {
         return ""
     }
-    let low = to_ascii_lower(trimmed)
-    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("//") {
-        return normalize_site_path(trimmed)
-    }
-    let q = low.find("?") catch { NotFound => low.len() }
-    let no_q = low[0..q].clone()
-    let h = no_q.find("#") catch { NotFound => no_q.len() }
-    let clean = no_q[0..h].trim()
-    if clean.is_empty() {
+    let trimmed_b: [u8] = b[start..end]
+    if is_non_navigational_bytes(trimmed_b) {
         return ""
     }
-    if clean.starts_with("/") {
-        return collapse_dot_segments(clean)
+    let first = trimmed_b[0]
+    if first == 47 {
+        if trimmed_b.len() >= 2 && trimmed_b[1] == 47 {
+            return normalize_site_path(raw_href)
+        }
+        // Fast path: root-relative href (vast majority of internal links)
+        let q = std.bytes.find_byte(trimmed_b, 0, trimmed_b.len(), 63)
+        let h = std.bytes.find_byte(trimmed_b, 0, q, 35)
+        let cend = h
+        while cend > 0 && is_ascii_space(trimmed_b[cend - 1]) {
+            cend -= 1
+        }
+        if cend == 0 {
+            return ""
+        }
+        let clean_b: [u8] = trimmed_b[0..cend]
+        if start == 0 && cend == n && is_canonical_lower_path(clean_b) {
+            return raw_href.clone()
+        }
+        return collapse_dot_segments_bytes_lower(clean_b)
+    }
+    if (first == 104 || first == 72)
+        && (starts_with_scheme_ci(trimmed_b, b"http://") || starts_with_scheme_ci(trimmed_b, b"https://"))
+    {
+        return normalize_site_path(raw_href)
+    }
+    let q = std.bytes.find_byte(trimmed_b, 0, trimmed_b.len(), 63)
+    let h = std.bytes.find_byte(trimmed_b, 0, q, 35)
+    let cend = h
+    while cend > 0 && is_ascii_space(trimmed_b[cend - 1]) {
+        cend -= 1
+    }
+    if cend == 0 {
+        return ""
     }
     // Resolve relative href against source page's directory
-    let norm_src = collapse_dot_segments(to_ascii_lower(src_path.trim()))
+    let norm_src = normalize_site_path(src_path)
+    let sb: [u8] = norm_src
     let last_slash: u64 = 0
-    for i in 0..norm_src.len() {
-        if norm_src.byte(i) == 47 {
+    for i in 0..sb.len() {
+        if sb[i] == 47 {
             last_slash = i
         }
     }
-    let dir = if last_slash == 0 {
-        "/"
-    } else {
-        norm_src[0..(last_slash + 1)].clone()
-    }
-    collapse_dot_segments("$dir$clean")
+    let combined = std.bytes.Bytes.with_capacity(last_slash + 1 + cend)
+    combined.push_bytes(sb[0..(last_slash + 1)])
+    combined.push_bytes(trimmed_b[0..cend])
+    collapse_dot_segments_bytes_lower(combined.view_of())
 }
 
 priv fn is_entry_page(norm_path: str) -> bool {
@@ -2542,7 +2713,7 @@ priv fn count_prominent_words(norm: str, mut counts: Map<str, u64>) {
             i += 1
         }
         if i - start >= 4 {
-            let w = std.text.from_utf8_lossy(b[start..i])
+            let w = norm[start..i].clone()
             if !is_stopword(w) && !is_prominent_noise(w) {
                 let s = stem_token(w)
                 if s.len() >= 4 && !is_stopword(s) && !is_prominent_noise(s) {
@@ -2597,7 +2768,7 @@ priv fn extract_topic_tokens(title: str, h1: str) -> Vec<str> {
             i += 1
         }
         if i - start >= 3 {
-            let w = std.text.from_utf8_lossy(b[start..i])
+            let w = norm[start..i].clone()
             if !is_keyphrase_stopword(w) && !is_stopword(w) && !is_prominent_noise(w) {
                 let s = stem_token(w)
                 if !s.is_empty() && !out.contains(s) {
@@ -2774,24 +2945,18 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
                 if i == j || linked_targets[i].contains(j) {
                     continue
                 }
-                let shared: Vec<str> = []
+                let shared_count: u64 = 0
                 for t in page_terms[i] {
                     if page_terms[j].contains(t) {
-                        shared.push(t.clone())
+                        shared_count += 1
                     }
                 }
-                if shared.len() >= 2 {
-                    let display: Vec<str> = []
-                    let dlim = if shared.len() < 3 { shared.len() } else { 3 }
-                    for k in 0..dlim {
-                        display.push(shared[k].clone())
-                    }
-                    let s_terms = std.text.join(display, ", ")
+                if shared_count >= 2 {
                     candidates.push(LinkSuggestionCandidate {
                         src_idx: i,
                         dst_idx: j,
-                        shared_count: shared.len(),
-                        summary: "${pages[i].url} -> ${pages[j].url} (shared: $s_terms)",
+                        shared_count: shared_count,
+                        summary: "",
                     })
                 }
             }
@@ -2826,7 +2991,17 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
                 continue
             }
             per_src.insert(cand.src_idx, used + 1)
-            suggestions.push(cand.summary.clone())
+            let display: Vec<str> = Vec.with_capacity(3)
+            for t in page_terms[cand.src_idx] {
+                if page_terms[cand.dst_idx].contains(t) {
+                    display.push(t.clone())
+                    if display.len() >= 3 {
+                        break
+                    }
+                }
+            }
+            let s_terms = std.text.join(display, ", ")
+            suggestions.push("${pages[cand.src_idx].url} -> ${pages[cand.dst_idx].url} (shared: $s_terms)")
         }
 
         if suggestions.is_empty() {

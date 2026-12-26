@@ -390,11 +390,68 @@ pub fn format_report_compact_with_options(
     out
 }
 
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(
+        mut out,
+        s,
+        std.json.PutStrOptions { escape_del: false, escape_non_ascii: false },
+    )
+}
+
 pub fn format_report_json(report: AuditReport) -> str {
     let cap = report.checks.len() * 320 + 256
     let out = std.bytes.Bytes.with_capacity(cap)
-    std.json.encode_pretty_into(report, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
-    out.push_byte(10)
+    out.push_str("{\n  \"target\": ")
+    push_json_str(mut out, report.target)
+    out.push_str(",\n  \"lang\": ")
+    push_json_str(mut out, report.lang)
+    out.push_str(",\n  \"word_count\": ")
+    out.push_u64(report.word_count)
+    out.push_str(",\n  \"score\": {\n    \"seo_score\": ")
+    out.push_u64(report.score.seo_score)
+    out.push_str(",\n    \"seo_light\": ")
+    push_json_str(mut out, report.score.seo_light)
+    out.push_str(",\n    \"readability_score\": ")
+    out.push_u64(report.score.readability_score)
+    out.push_str(",\n    \"readability_light\": ")
+    push_json_str(mut out, report.score.readability_light)
+    out.push_str(",\n    \"aeo_score\": ")
+    out.push_u64(report.score.aeo_score)
+    out.push_str(",\n    \"aeo_light\": ")
+    push_json_str(mut out, report.score.aeo_light)
+    out.push_str(",\n    \"errors\": ")
+    out.push_u64(report.score.errors)
+    out.push_str(",\n    \"warnings\": ")
+    out.push_u64(report.score.warnings)
+    out.push_str(",\n    \"good\": ")
+    out.push_u64(report.score.good)
+    out.push_str("\n  },\n  \"checks\": ")
+    let cn = report.checks.len()
+    if cn == 0 {
+        out.push_str("[]\n}\n")
+    } else {
+        out.push_str("[\n")
+        for i in 0..cn {
+            let c = report.checks[i]
+            if i > 0 {
+                out.push_str(",\n")
+            }
+            out.push_str("    {\n      \"id\": ")
+            push_json_str(mut out, c.id)
+            out.push_str(",\n      \"category\": ")
+            push_json_str(mut out, c.category)
+            out.push_str(",\n      \"severity\": ")
+            push_json_str(mut out, c.severity)
+            out.push_str(",\n      \"title\": ")
+            push_json_str(mut out, c.title)
+            out.push_str(",\n      \"detail\": ")
+            push_json_str(mut out, c.detail)
+            out.push_str(",\n      \"fix\": ")
+            push_json_str(mut out, c.fix)
+            out.push_str("\n    }")
+        }
+        out.push_str("\n  ]\n}\n")
+    }
     std.bytes.Bytes.into_str_lossy(move out)
 }
 

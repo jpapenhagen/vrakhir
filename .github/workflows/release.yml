@@ -60,7 +60,7 @@ jobs:
         env:
           BLOOD_CPU: ${{ matrix.blood_cpu }}
         run: |
-          blood build --release --opt s --lto full -o vrakhir
+          blood build --release --opt 3 --lto full -o vrakhir
           if [ "${{ runner.os }}" = "Linux" ]; then
             strip vrakhir
           elif [ "${{ runner.os }}" = "macOS" ]; then
