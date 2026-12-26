@@ -1189,6 +1189,14 @@ priv fn run_history_command(cfg: HistoryArgs) -> u8 needs { std.sys.Fs, std.sys.
     0
 }
 
+pub fn diff_not_found_message(cfg: DiffArgs) -> str {
+    if cfg.by_ids {
+        "vrakhir: run #${cfg.run_a} or #${cfg.run_b} not found in database"
+    } else {
+        "vrakhir: target '${cfg.target}' needs at least 2 recorded runs to diff"
+    }
+}
+
 priv fn run_diff_command(cfg: DiffArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
     let db_path = resolve_db_path(cfg.db_path)
     init_db(db_path)
@@ -1201,7 +1209,7 @@ priv fn run_diff_command(cfg: DiffArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         write_stdout(format_diff(d, cfg.format))
         0
     } else {
-        std.sys.Stdio.eprintln("vrakhir: not enough recorded runs to compute diff")
+        std.sys.Stdio.eprintln(diff_not_found_message(cfg))
         2
     }
 }
