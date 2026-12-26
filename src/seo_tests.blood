@@ -779,3 +779,34 @@ test "JSON-LD flags relative URLs in url, image, logo, and breadcrumb item field
     assert c.detail.contains("/img/hero.jpg")
     assert c.detail.contains("/home")
 }
+
+test "JSON-LD validates ItemList, WebPage/CollectionPage, and nested offers price/currency" {
+    let html = """
+<html lang="en">
+<head>
+    <title>ItemList and Offers Schema Validation</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "ItemList", "itemListElement": []},
+            {"@type": "CollectionPage", "name": "Catalog"},
+            {"@type": "RealEstateListing", "name": "Unit 5", "url": "https://example.com/u5", "offers": {"@type": "Offer", "price": 120000}}
+        ]
+    }
+    </script>
+</head>
+<body><h1>Catalog</h1><p>Body.</p></body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/catalog")
+    let checks = run_seo_checks(doc, default_audit_options())
+    let .Some(c) = seo_find_check(checks, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert c.severity == "warning"
+    assert c.detail.contains("ItemList missing [itemListElement]")
+    assert c.detail.contains("CollectionPage missing [url]")
+    assert c.detail.contains("offers.priceCurrency")
+}

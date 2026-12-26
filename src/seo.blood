@@ -1614,6 +1614,42 @@ priv fn check_schema_url_value(val: std.json.Value, field_name: str, mut rel_url
     }
 }
 
+priv fn check_offer_fields(offer: std.json.Value, mut missing_price: bool, mut missing_currency: bool) {
+    if !offer.is_object() {
+        return
+    }
+    if !has_non_empty_field(offer, "price") && !has_non_empty_field(offer, "lowPrice") {
+        missing_price = true
+    }
+    if !has_non_empty_field(offer, "priceCurrency") {
+        missing_currency = true
+    }
+}
+
+priv fn validate_offers_field(v: std.json.Value, mut req: Vec<str>) {
+    let .Some(offers) = v.get_view("offers") else {
+        return
+    }
+    let missing_price = false
+    let missing_currency = false
+    if offers.is_object() {
+        check_offer_fields(offers, mut missing_price, mut missing_currency)
+    } else if offers.is_array() {
+        let n = offers.len()
+        for i in 0..n {
+            if offers.at_view(i) is .Some(elem) {
+                check_offer_fields(elem, mut missing_price, mut missing_currency)
+            }
+        }
+    }
+    if missing_price {
+        req.push("offers.price")
+    }
+    if missing_currency {
+        req.push("offers.priceCurrency")
+    }
+}
+
 priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_notes: Vec<str>) {
     let req: Vec<str> = []
     let rel_urls: Vec<str> = []
@@ -1708,12 +1744,16 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
                 }
             }
         }
-    } else if schema_type == "WebSite" {
+    } else if schema_type == "WebSite" || schema_type == "WebPage" || schema_type == "CollectionPage" {
         if !has_non_empty_field(v, "name") {
             req.push("name")
         }
         if !has_non_empty_field(v, "url") {
             req.push("url")
+        }
+    } else if schema_type == "ItemList" {
+        if !has_non_empty_field(v, "itemListElement") {
+            req.push("itemListElement")
         }
     } else if schema_type == "Organization" || schema_type == "LocalBusiness" {
         if !has_non_empty_field(v, "name") {
@@ -1731,6 +1771,8 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
         }
         if !has_non_empty_field(v, "offers") {
             req.push("offers")
+        } else {
+            validate_offers_field(v, mut req)
         }
     } else if schema_type == "RealEstateListing" {
         if !has_non_empty_field(v, "name") && !has_non_empty_field(v, "description") {
@@ -1741,6 +1783,9 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
         }
         if !has_non_empty_field(v, "offers") && !has_non_empty_field(v, "datePosted") {
             req.push("offers/datePosted")
+        }
+        if has_non_empty_field(v, "offers") {
+            validate_offers_field(v, mut req)
         }
     }
 
