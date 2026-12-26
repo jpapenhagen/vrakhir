@@ -108,8 +108,52 @@ priv fn trim_word_edges(w: str) -> str {
     }
 }
 
+priv fn strip_token_prefix_punct(tok: str) -> str {
+    let n = tok.len()
+    let start: u64 = 0
+    while start < n {
+        let b = tok.byte(start)
+        if b == 40 || b == 91 || b == 34 || b == 39 {
+            start += 1
+        } else {
+            break
+        }
+    }
+    tok[start..n].clone()
+}
+
+priv fn is_dotted_or_single_initial(tok: str) -> bool {
+    let low = to_unicode_lower(strip_token_prefix_punct(tok))
+    if low.len() == 1 {
+        let b = low.byte(0)
+        return b >= 97 && b <= 122
+    }
+    if !low.contains(".") {
+        return false
+    }
+    let parts = low.split(".")
+    if parts.len() < 2 {
+        return false
+    }
+    for p in parts {
+        if p.is_empty() || p.len() > 2 {
+            return false
+        }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b < 97 || b > 122 {
+                return false
+            }
+        }
+    }
+    true
+}
+
 priv fn is_common_abbrev(token: str) -> bool {
-    let low = to_unicode_lower(token)
+    let low = to_unicode_lower(strip_token_prefix_punct(token))
+    if is_dotted_or_single_initial(low) {
+        return true
+    }
     low == "mr"
         || low == "mrs"
         || low == "ms"
@@ -126,6 +170,42 @@ priv fn is_common_abbrev(token: str) -> bool {
         || low == "no"
         || low == "inc"
         || low == "ltd"
+        || low == "av"
+        || low == "km"
+        || low == "bs"
+        || low == "art"
+        || low == "cap"
+        || low == "lic"
+        || low == "ing"
+        || low == "arq"
+        || low == "nro"
+        || low == "depto"
+        || low == "dorm"
+        || low == "tel"
+        || low == "pág"
+        || low == "pag"
+        || low == "ej"
+        || low == "aprox"
+        || low == "fig"
+        || low == "vol"
+        || low == "num"
+        || low == "núm"
+}
+
+priv fn is_lowercase_start(text: str, pos: u64) -> bool {
+    if pos >= text.len() {
+        return false
+    }
+    let b = text.byte(pos)
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    // Common UTF-8 Spanish lowercase accented letters (0xC3 0xA0..0xBF)
+    if b == 195 && pos + 1 < text.len() {
+        let b2 = text.byte(pos + 1)
+        return b2 >= 160 && b2 <= 191
+    }
+    false
 }
 
 priv fn split_text_sentences(text: str, mut out: Vec<str>) {
@@ -138,8 +218,23 @@ priv fn split_text_sentences(text: str, mut out: Vec<str>) {
             let is_boundary = false
             if b == 33 || b == 63 {
                 is_boundary = true
+            } else if i + 1 < n && text.byte(i + 1) == 46 {
+                // Ellipsis ("..."): do not split if followed by lowercase continuation
+                let dot_end = i
+                while dot_end < n && text.byte(dot_end) == 46 {
+                    dot_end += 1
+                }
+                let next_non_space = dot_end
+                while next_non_space < n && is_ascii_space(text.byte(next_non_space)) {
+                    next_non_space += 1
+                }
+                if next_non_space < n && is_lowercase_start(text, next_non_space) {
+                    i = dot_end
+                    continue
+                }
+                is_boundary = true
             } else {
-                // Period: avoid splitting decimals (e.g. 3.14) or common abbreviations (e.g. Dr.)
+                // Period: avoid splitting decimals (e.g. 3.14) or common abbreviations (e.g. Dr., D.S., Bs.)
                 let prev_digit = i > start && text.byte(i - 1) >= 48 && text.byte(i - 1) <= 57
                 let next_digit = i + 1 < n && text.byte(i + 1) >= 48 && text.byte(i + 1) <= 57
                 if !(prev_digit && next_digit) {

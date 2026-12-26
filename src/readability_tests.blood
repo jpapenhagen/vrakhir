@@ -197,3 +197,19 @@ test "run_readability_checks ignores ultra-short catalog card fragments for sent
     let consec_c = find_readability_check(checks, "readability-consecutive-sentences")
     assert consec_c is .Some(c) && c.severity == "good"
 }
+
+test "split_text_sentences preserves abbreviations, dotted initialisms, decimals, and mid-sentence ellipsis" {
+    let sents: Vec<str> = []
+    split_text_sentences(
+        "El D.S. 1842 fija tasas desde 6.5% en Av. Principal con cuotas en Bs. 2500 aprox. para el depto. de J. Perez.",
+        mut sents,
+    )
+    assert sents.len() == 1
+
+    let sents2: Vec<str> = []
+    split_text_sentences(
+        "Wait a moment... and then continue reading e.g. the second clause. Next sentence starts here.",
+        mut sents2,
+    )
+    assert sents2.len() == 2
+}
