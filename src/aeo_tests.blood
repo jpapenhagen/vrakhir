@@ -337,3 +337,80 @@ test "check_ai_crawler_waf_blocks flags robots.txt vs CDN/WAF contradiction" {
     // Non-200 normal fetch does not emit contradiction
     assert check_ai_crawler_waf_blocks(500, allowed, blocked_probes, true) is .None
 }
+
+test "extract_llms_txt_urls extracts absolute and relative links, deduplicates, skips non-http schemes, and caps" {
+    let llms = """
+# Acme Docs
+
+> Summary with [ignored](https://example.com/ignored-in-blockquote)
+
+## Guides
+- [Quickstart](https://example.com/docs/quickstart.md): Start here
+- [Quickstart Dup](https://example.com/docs/quickstart.md)
+- [API](/docs/api.md)
+- [Mail](mailto:hi@example.com)
+- [Anchor](#top)
+- [JS](javascript:void(0))
+- [Guide 2](https://example.com/docs/guide2.md)
+"""
+    let urls = extract_llms_txt_urls(llms, "https://example.com/sub/page", 10)
+    assert urls.len() == 3
+    assert urls[0] == "https://example.com/docs/quickstart.md"
+    assert urls[1] == "https://example.com/docs/api.md"
+    assert urls[2] == "https://example.com/docs/guide2.md"
+
+    let capped = extract_llms_txt_urls(llms, "https://example.com/", 2)
+    assert capped.len() == 2
+    assert extract_llms_txt_urls(llms, "https://example.com/", 0).is_empty()
+}
+
+test "evaluate_llms_links_health reports healthy, redirecting, and broken llms.txt links" {
+    let urls: Vec<str> = [
+        "https://example.com/docs/a.md",
+        "https://example.com/docs/b.md",
+    ]
+    let fetched_ok: Map<str, HttpProbeMeta> = Map.new()
+    fetched_ok.insert(
+        "https://example.com/docs/a.md",
+        HttpProbeMeta { status_code: 200, num_redirects: 0, final_url: "https://example.com/docs/a.md" },
+    )
+    let probe_ok: Map<str, HttpProbeMeta> = Map.new()
+    probe_ok.insert(
+        "https://example.com/docs/b.md",
+        HttpProbeMeta { status_code: 200, num_redirects: 0, final_url: "https://example.com/docs/b.md" },
+    )
+    let good = evaluate_llms_links_health(urls, fetched_ok, probe_ok)
+    assert good.id == "aeo-llms-links-health"
+    assert good.severity == "good"
+    assert good.detail.contains("2 llms.txt URL(s)")
+
+    let probe_redir: Map<str, HttpProbeMeta> = Map.new()
+    probe_redir.insert(
+        "https://example.com/docs/b.md",
+        HttpProbeMeta { status_code: 200, num_redirects: 1, final_url: "https://example.com/docs/b-new.md" },
+    )
+    let warn = evaluate_llms_links_health(urls, fetched_ok, probe_redir)
+    assert warn.id == "aeo-llms-links-health"
+    assert warn.severity == "warning"
+    assert warn.detail.contains("redirected (1)")
+    assert warn.detail.contains("b-new.md")
+    assert !warn.fix.is_empty()
+
+    let probe_broken: Map<str, HttpProbeMeta> = Map.new()
+    probe_broken.insert(
+        "https://example.com/docs/b.md",
+        HttpProbeMeta { status_code: 404, num_redirects: 0, final_url: "https://example.com/docs/b.md" },
+    )
+    let err = evaluate_llms_links_health(urls, fetched_ok, probe_broken)
+    assert err.id == "aeo-llms-links-health"
+    assert err.severity == "error"
+    assert err.detail.contains("broken (1)")
+    assert err.detail.contains("HTTP 404")
+
+    // Missing from both maps -> unreachable (error)
+    let empty_map: Map<str, HttpProbeMeta> = Map.new()
+    let unreachable = evaluate_llms_links_health(["https://example.com/dead.md"], empty_map, empty_map)
+    assert unreachable.id == "aeo-llms-links-health"
+    assert unreachable.severity == "error"
+    assert unreachable.detail.contains("unreachable")
+}

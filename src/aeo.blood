@@ -1330,6 +1330,134 @@ pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
     results
 }
 
+priv fn is_resolvable_relative_llms_link(raw: str) -> bool {
+    let u = raw.trim()
+    if u.is_empty() || u.starts_with("#") || u.starts_with("//") {
+        return false
+    }
+    let n = u.len()
+    let i: u64 = 0
+    while i < n {
+        let b = u.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            break
+        }
+        if b == 58 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn extract_llms_txt_urls(content: str, base_url: str, max_urls: u64) -> Vec<str> {
+    let urls: Vec<str> = []
+    if max_urls == 0 || content.trim().is_empty() {
+        return urls
+    }
+    let seen: Set<str> = Set.new()
+    for raw in content.lines() {
+        let line = raw.trim()
+        if line.is_empty()
+            || (line.starts_with("# ") && line.len() > 2)
+            || (line.starts_with(">") && line.len() > 1)
+            || (line.starts_with("## ") && line.len() > 3)
+        {
+            continue
+        }
+        let line_urls = extract_markdown_link_urls(line)
+        for u in line_urls {
+            let candidate = if is_valid_http_url(u) {
+                u.trim()
+            } else if !base_url.is_empty() && is_resolvable_relative_llms_link(u) {
+                resolve_site_resource_url(base_url, u)
+            } else {
+                ""
+            }
+            if is_valid_http_url(candidate) && !seen.contains(candidate) {
+                seen.insert(candidate.clone())
+                urls.push(move candidate)
+                if urls.len() >= max_urls {
+                    return urls
+                }
+            }
+        }
+    }
+    urls
+}
+
+pub fn build_llms_links_health_check(
+    total: u64,
+    broken: Vec<str>,
+    redirected: Vec<str>,
+) -> CheckResult {
+    if broken.is_empty() && redirected.is_empty() {
+        return make_check(
+            "aeo-llms-links-health",
+            Category.Aeo,
+            Severity.Good,
+            "llms.txt links resolve cleanly",
+            "Checked $total llms.txt URL(s): all returned HTTP 200 without redirects.",
+            "",
+        )
+    }
+    let parts: Vec<str> = []
+    if !broken.is_empty() {
+        parts.push("broken (${broken.len()}): ${format_sample_list(broken, 3)}")
+    }
+    if !redirected.is_empty() {
+        parts.push("redirected (${redirected.len()}): ${format_sample_list(redirected, 3)}")
+    }
+    let sev = if !broken.is_empty() {
+        Severity.Error
+    } else {
+        Severity.Warning
+    }
+    let title = if !broken.is_empty() {
+        "llms.txt contains broken links"
+    } else {
+        "llms.txt contains redirecting links"
+    }
+    make_check(
+        "aeo-llms-links-health",
+        Category.Aeo,
+        sev,
+        title,
+        "Audited $total llms.txt URL(s): ${std.text.join(parts, "; ")}.",
+        "Update /llms.txt so every listed link resolves directly with HTTP 200 without redirects or errors.",
+    )
+}
+
+pub fn evaluate_llms_links_health(
+    urls: Vec<str>,
+    fetched_meta: Map<str, HttpProbeMeta>,
+    probe_map: Map<str, HttpProbeMeta>,
+) -> CheckResult {
+    let broken: Vec<str> = []
+    let redirected: Vec<str> = []
+    for u in urls {
+        let meta = match fetched_meta.lookup(u) {
+            .Some(m) => m,
+            .None => match probe_map.lookup(u) {
+                .Some(m) => m,
+                .None => HttpProbeMeta { status_code: 0, num_redirects: 0, final_url: u.clone() },
+            },
+        }
+        if meta.status_code == 0 {
+            broken.push("$u (unreachable)")
+        } else if meta.status_code != 200 {
+            broken.push("$u (HTTP ${meta.status_code})")
+        } else if meta.num_redirects > 0 {
+            if !meta.final_url.is_empty() && meta.final_url != u {
+                redirected.push("$u -> ${meta.final_url}")
+            } else {
+                redirected.push("$u (${meta.num_redirects} redirect(s))")
+            }
+        }
+    }
+    build_llms_links_health_check(urls.len(), broken, redirected)
+}
+
 priv fn extract_xml_locs(content: str, lower: str) -> Vec<str> {
     let locs: Vec<str> = []
     let n = lower.len()

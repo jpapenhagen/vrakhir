@@ -346,6 +346,8 @@ test "fuzz robots_txt, llms_txt, and sitemap_xml checks" (seed: u64, mut t: std.
     let llms = fuzz_llms_input(mut t)
     let llms_checks = check_llms_txt(llms)
     fuzz_assert_checks_and_score(llms_checks)
+    let llms_urls = extract_llms_txt_urls(llms, "https://example.com", 10)
+    assert llms_urls.len() <= 10
 
     let xml = fuzz_sitemap_input(mut t)
     let url = fuzz_url(mut t)

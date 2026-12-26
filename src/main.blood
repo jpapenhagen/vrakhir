@@ -578,7 +578,7 @@ pub fn help_text() -> str {
     out.push("  --probe-ai-bots        Probe allowed AI crawler User-Agents for CDN/WAF blocks\n\n")
     out.push("SITE OPTIONS:\n")
     out.push("  --max-pages N          Max pages to audit (default: 25)\n")
-    out.push("  --no-link-check        Skip extra broken-link and og:image probes for faster site audits\n")
+    out.push("  --no-link-check        Skip extra broken-link, llms.txt, and og:image probes for faster site audits\n")
     out.push("  --probe-ai-bots        Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
     out.push("  --format, --verbose, --errors-only, --top N, --fail-on, --fail-on-regression, --note, --project, --db, --no-save\n\n")
     out.push("EXIT CODES:\n")
@@ -614,7 +614,7 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("USAGE:\n  vrakhir site <base-url|dir> [options]\n\n")
         out.push("OPTIONS:\n")
         out.push("  --max-pages N                   Max pages to audit (default: 25)\n")
-        out.push("  --no-link-check                 Skip extra broken-link and og:image probes for faster site audits\n")
+        out.push("  --no-link-check                 Skip extra broken-link, llms.txt, and og:image probes for faster site audits\n")
         out.push("  --probe-ai-bots                 Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
         out.push("  --verbose, -v                   Include passing checks in output\n")
@@ -1323,7 +1323,7 @@ pub fn og_image_status_check(og_image_url: str, status_code: u64) -> Option<Chec
     .None
 }
 
-priv fn format_sample_list(items: Vec<str>, max_show: u64) -> str {
+pub fn format_sample_list(items: Vec<str>, max_show: u64) -> str {
     let n = items.len()
     if n <= max_show {
         return std.text.join(items, ", ")
@@ -1595,10 +1595,14 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             ))
         }
 
+        let llms_urls: Vec<str> = []
         let llms_opt = fetch_site_resource(cfg.target, "/llms.txt")
         if llms_opt is .Some(llms_txt) {
             for c in check_llms_txt(llms_txt) {
                 all_checks.push(c.clone())
+            }
+            if !cfg.no_link_check {
+                llms_urls = extract_llms_txt_urls(llms_txt, cfg.target, 50)
             }
         } else {
             all_checks.push(make_check(
@@ -1778,7 +1782,7 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             ))
         }
 
-        // Batch-probe external canonical targets and og:image URLs in a single curl --parallel call
+        // Batch-probe external canonical targets, og:image URLs, and llms.txt links in a single curl --parallel call
         let probe_urls: Vec<str> = []
         for u in canon_urls {
             if !fetched_meta.contains(u) && !probe_urls.contains(u) {
@@ -1787,6 +1791,11 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         }
         if !cfg.no_link_check {
             for u in og_urls {
+                if !fetched_meta.contains(u) && !probe_urls.contains(u) {
+                    probe_urls.push(u.clone())
+                }
+            }
+            for u in llms_urls {
                 if !fetched_meta.contains(u) && !probe_urls.contains(u) {
                     probe_urls.push(u.clone())
                 }
@@ -1827,6 +1836,9 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     let oc_vec: Vec<CheckResult> = [move oc]
                     prefix_page_checks_move(og_labels[i], mut oc_vec, mut all_checks)
                 }
+            }
+            if !llms_urls.is_empty() {
+                all_checks.push(evaluate_llms_links_health(llms_urls, fetched_meta, probe_map))
             }
         }
 
