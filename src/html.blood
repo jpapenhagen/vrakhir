@@ -3,6 +3,21 @@ namespace vrakhir
 pub struct AuditParsedDoc {
     pub doc: HtmlDocument,
     pub body_word_count: u64,
+    pub has_img_summary: bool,
+    pub img_total: u64,
+    pub img_missing_alt: u64,
+    pub img_non_empty_alt: u64,
+    pub has_heading_summary: bool,
+    pub h1_count: u64,
+    pub h1_text: str,
+    pub heading_count: u64,
+    pub sub_count: u64,
+    pub question_headings: u64,
+    pub skipped_heading_desc: Vec<str>,
+    pub has_link_summary: bool,
+    pub internal_link_count: u64,
+    pub outbound_link_count: u64,
+    pub generic_anchors: Vec<str>,
 }
 
 @derive(Copy, Eq)
@@ -575,7 +590,6 @@ priv fn parse_dec_bytes(b: [u8]) -> Option<u64> {
     .Some(val)
 }
 
-// Length + first-byte dispatch for fast entity lookup (middot/sup2/amp/nbsp hit in 1-2 checks).
 @inline
 @overflow(wrap)
 priv fn decode_named_entity_bytes(e: [u8]) -> Option<str> {
@@ -641,7 +655,6 @@ priv fn decode_named_entity_bytes(e: [u8]) -> Option<str> {
         }
         return .None
     }
-    // n == 6
     if c0 == 109 && eq_bytes(e, b"middot") { return .Some("·") }
     if c0 == 97 && eq_bytes(e, b"aacute") { return .Some("á") }
     if c0 == 101 && eq_bytes(e, b"eacute") { return .Some("é") }
@@ -773,7 +786,6 @@ priv fn decode_span_trimmed(html: str, hb: [u8], span: AttrSpan, mut scratch: st
     trim_owned(std.text.from_utf8_lossy(scratch.view_of()))
 }
 
-// Zero-alloc blankness check for img alt when keyphrases are absent.
 @inline(never)
 @overflow(wrap)
 priv fn span_is_non_blank(html: str, hb: [u8], span: AttrSpan, mut scratch: std.bytes.Bytes) -> bool {
@@ -911,7 +923,105 @@ priv fn is_question_heading_bytes(b: [u8]) -> bool {
     }
 }
 
-// Exact byte-slice match of seo.blood's is_non_navigational_href.
+// Exact byte-slice match of seo.blood's is_generic_anchor (zero allocs for non-matches).
+@inline(never)
+@overflow(wrap)
+priv fn html_is_generic_anchor_bytes(b: [u8], mut scratch: std.bytes.Bytes) -> bool {
+    let n = b.len()
+    if n == 0 || n > 32 {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c >= 128 {
+            break
+        }
+        let lc = c | 32
+        if (lc >= 97 && lc <= 122) || (c >= 48 && c <= 57) {
+            // Only a, c, h, l, m, r, t, v can start a generic anchor phrase.
+            if lc != 97 && lc != 99 && lc != 104 && lc != 108 && lc != 109 && lc != 114 && lc != 116 && lc != 118 {
+                return false
+            }
+            break
+        }
+        i += 1
+    }
+    if i >= n {
+        return false
+    }
+    scratch.clear()
+    let prev_space = true
+    let k: u64 = 0
+    while k < n {
+        let c = b[k]
+        if c < 128 {
+            let lc = c | 32
+            if (lc >= 97 && lc <= 122) || (c >= 48 && c <= 57) {
+                scratch.push_byte(if c >= 65 && c <= 90 { c + 32 } else { c })
+                prev_space = false
+            } else if !prev_space {
+                scratch.push_byte(32)
+                prev_space = true
+            }
+            k += 1
+        } else if c == 195 && k + 1 < n {
+            let c2 = b[k + 1]
+            let mapped: u8 = if c2 == 161 || c2 == 129 || c2 == 160 || c2 == 128 || c2 == 162 || c2 == 130 || c2 == 164 || c2 == 132 { 97 }
+                else if c2 == 169 || c2 == 137 || c2 == 168 || c2 == 136 || c2 == 170 || c2 == 138 || c2 == 171 || c2 == 139 { 101 }
+                else if c2 == 173 || c2 == 141 || c2 == 172 || c2 == 140 || c2 == 174 || c2 == 142 || c2 == 175 || c2 == 143 { 105 }
+                else if c2 == 179 || c2 == 147 || c2 == 178 || c2 == 146 || c2 == 180 || c2 == 148 || c2 == 182 || c2 == 150 { 111 }
+                else if c2 == 186 || c2 == 154 || c2 == 185 || c2 == 153 || c2 == 187 || c2 == 155 || c2 == 188 || c2 == 156 { 117 }
+                else if c2 == 177 || c2 == 145 { 110 }
+                else if c2 == 167 || c2 == 135 { 99 }
+                else { 0 }
+            if mapped != 0 {
+                scratch.push_byte(mapped)
+                prev_space = false
+            } else if !prev_space {
+                scratch.push_byte(32)
+                prev_space = true
+            }
+            k += 2
+        } else {
+            if !prev_space {
+                scratch.push_byte(32)
+                prev_space = true
+            }
+            k += 1
+        }
+    }
+    let nb = scratch.view_of()
+    let nlen = nb.len()
+    let hlen = if nlen > 0 && nb[nlen - 1] == 32 { nlen - 1 } else { nlen }
+    if hlen < 4 || hlen > 15 {
+        return false
+    }
+    let norm: [u8] = nb[0..hlen]
+    if hlen == 4 {
+        return eq_bytes(norm, b"more") || eq_bytes(norm, b"here") || eq_bytes(norm, b"link") || eq_bytes(norm, b"aqui")
+    }
+    if hlen == 7 {
+        return eq_bytes(norm, b"ver mas")
+    }
+    if hlen == 8 {
+        return eq_bytes(norm, b"leer mas")
+    }
+    if hlen == 9 {
+        return eq_bytes(norm, b"read more") || eq_bytes(norm, b"this link") || eq_bytes(norm, b"clic aqui")
+    }
+    if hlen == 10 {
+        return eq_bytes(norm, b"click here") || eq_bytes(norm, b"learn more")
+    }
+    if hlen == 13 {
+        return eq_bytes(norm, b"haz clic aqui")
+    }
+    if hlen == 15 {
+        return eq_bytes(norm, b"mas informacion")
+    }
+    false
+}
+
 @inline
 @overflow(wrap)
 priv fn is_non_navigational_href_bytes(b: [u8]) -> bool {
@@ -1071,8 +1181,6 @@ priv fn scan_clean_text_short(b: [u8]) -> CleanScanResult {
     CleanScanResult { status: SCAN_CLEAN, pos: n, spaces: spaces }
 }
 
-// Fast word-count-only path when !build_body and no target needs the decoded text:
-// skips entity decoding completely unless '&n' (&nbsp;) or '&#' (numeric) is present.
 @inline(never)
 @overflow(wrap)
 priv fn count_words_dirty_no_body(
@@ -1563,48 +1671,35 @@ priv fn parse_tag(
     let self_closing = false
     let found_breadcrumb = false
 
-    // SIMD fast path for opening tags that need neither attributes nor breadcrumb checks.
+    // Fast SIMD quote-aware skip to '>' for tags needing neither attributes nor breadcrumb checks.
     if !want_attrs && !need_breadcrumbs {
+        let attrs_start = i
         while i < n {
-            if hb[i] == 62 {
-                i += 1
-                break
-            }
-            i = std.bytes.find_byte3(hb, i, n, 62, 47, 61)
+            i = std.bytes.find_byte3(hb, i, n, 62, 34, 39)
             if i >= n {
                 break
             }
             let b = hb[i]
             if b == 62 {
+                if i > attrs_start {
+                    let p = i - 1
+                    while p > attrs_start && is_ws(hb[p]) {
+                        p -= 1
+                    }
+                    if hb[p] == 47 {
+                        self_closing = true
+                    }
+                }
                 i += 1
                 break
             }
-            if b == 47 {
-                self_closing = true
+            // Quote ('"' or '\''): skip to matching quote, then fast-check '>'
+            i = std.bytes.find_byte(hb, i + 1, n, b)
+            if i < n {
                 i += 1
                 if i < n && hb[i] == 62 {
                     i += 1
                     break
-                }
-                continue
-            }
-            // b == 61 ('=')
-            i += 1
-            if i < n && hb[i] == 34 {
-                i = std.bytes.find_byte(hb, i + 1, n, 34)
-                if i < n {
-                    i += 1
-                }
-                continue
-            }
-            while i < n && is_ws(hb[i]) {
-                i += 1
-            }
-            if i < n && (hb[i] == 34 || hb[i] == 39) {
-                let quote = hb[i]
-                i = std.bytes.find_byte(hb, i + 1, n, quote)
-                if i < n {
-                    i += 1
                 }
             }
         }
@@ -1941,11 +2036,97 @@ priv fn handle_link_tag(
     }
 }
 
+@inline(never)
+priv fn record_heading_summary(
+    html: str,
+    hb: [u8],
+    hlevel: u8,
+    mut heading_buf: std.bytes.Bytes,
+    mut heading_pending_space: bool,
+    mut heading_single_start: u64,
+    mut heading_single_end: u64,
+    mut h1_count: u64,
+    mut h1_text: str,
+    mut heading_count: u64,
+    mut sub_count: u64,
+    mut question_headings: u64,
+    mut prev_heading_level: u8,
+    mut skipped_heading_desc: Vec<str>,
+) {
+    heading_pending_space = false
+    let has_text = heading_single_end > heading_single_start || !heading_buf.is_empty()
+    if !has_text {
+        return
+    }
+    let is_q = if heading_single_end > heading_single_start {
+        is_question_heading_bytes(hb[heading_single_start..heading_single_end])
+    } else {
+        is_question_heading_bytes(heading_buf.view_of())
+    }
+    if is_q {
+        question_headings += 1
+    }
+    heading_count += 1
+    if hlevel == 1 {
+        h1_count += 1
+        if h1_text.is_empty() {
+            h1_text = if heading_single_end > heading_single_start {
+                html[heading_single_start..heading_single_end].clone()
+            } else {
+                std.text.from_utf8_lossy(heading_buf.view_of())
+            }
+        }
+    } else {
+        sub_count += 1
+    }
+    if prev_heading_level > 0 && hlevel > prev_heading_level + 1 {
+        skipped_heading_desc.push("h$prev_heading_level->h$hlevel")
+    }
+    prev_heading_level = hlevel
+    heading_single_start = 0
+    heading_single_end = 0
+    if !heading_buf.is_empty() {
+        heading_buf.clear()
+    }
+}
+
+@inline(never)
+priv fn check_and_record_generic_anchor(
+    html: str,
+    hb: [u8],
+    mut link_buf: std.bytes.Bytes,
+    mut link_pending_space: bool,
+    mut link_single_start: u64,
+    mut link_single_end: u64,
+    mut tag_scratch: std.bytes.Bytes,
+    mut generic_anchors: Vec<str>,
+) {
+    link_pending_space = false
+    if link_single_end > link_single_start {
+        let lb: [u8] = hb[link_single_start..link_single_end]
+        if html_is_generic_anchor_bytes(lb, mut tag_scratch) {
+            let txt = html[link_single_start..link_single_end].clone()
+            generic_anchors.push("'$txt'")
+        }
+        link_single_start = 0
+        link_single_end = 0
+        return
+    }
+    if !link_buf.is_empty() {
+        if html_is_generic_anchor_bytes(link_buf.view_of(), mut tag_scratch) {
+            let txt = std.text.from_utf8_lossy(link_buf.view_of())
+            generic_anchors.push("'$txt'")
+        }
+        link_buf.clear()
+    }
+}
+
 @overflow(wrap)
 priv fn parse_document_core(
     html: str,
     base_url: str,
     audit_mode: bool,
+    summary_only: bool,
     need_body_text: bool,
     need_kp_text: bool,
     need_link_hrefs: bool,
@@ -1965,9 +2146,17 @@ priv fn parse_document_core(
     let og_image = ""
     let og_url = ""
     let twitter_card = ""
-    let headings: Vec<Heading> = Vec.with_capacity(16)
-    let images: Vec<ImageInfo> = Vec.with_capacity(16)
-    let links: Vec<LinkInfo> = Vec.with_capacity(32)
+
+    let has_img_summary = audit_mode && !need_kp_text
+    let has_heading_summary = audit_mode && !need_kp_text
+    let has_link_summary = audit_mode
+    let skip_img_vec = has_img_summary && summary_only
+    let skip_heading_vec = has_heading_summary && summary_only
+    let skip_link_vec = has_link_summary && summary_only && !need_link_hrefs
+
+    let headings: Vec<Heading> = if skip_heading_vec { [] } else { Vec.with_capacity(16) }
+    let images: Vec<ImageInfo> = if skip_img_vec { [] } else { Vec.with_capacity(16) }
+    let links: Vec<LinkInfo> = if skip_link_vec { [] } else { Vec.with_capacity(32) }
     let hreflang_links: Vec<HreflangLink> = []
     let markdown_alternate = ""
     let json_ld_blocks: Vec<str> = []
@@ -1977,8 +2166,35 @@ priv fn parse_document_core(
     let table_count: u64 = 0
     let section_word_counts: Vec<u64> = Vec.with_capacity(16)
 
+    // Summary accumulators
+    let img_total: u64 = 0
+    let img_missing_alt: u64 = 0
+    let img_non_empty_alt: u64 = 0
+    let h1_count: u64 = 0
+    let h1_text = ""
+    let heading_count: u64 = 0
+    let sub_count: u64 = 0
+    let question_headings: u64 = 0
+    let prev_heading_level: u8 = 0
+    let skipped_heading_desc: Vec<str> = []
+    let internal_link_count: u64 = 0
+    let outbound_link_count: u64 = 0
+    let generic_anchors: Vec<str> = []
+
     let build_body = need_body_text
-    let body_cap = if !build_body { 0 } else if n > 16384 { 16384 } else if n > 512 { n / 4 } else { n }
+    // Single-page check +kp (need_body_text && !need_link_hrefs) pre-sizes to n/3 to avoid regrows;
+    // multi-threaded site mode caps at 16 KiB to avoid slab contention across workers.
+    let body_cap = if !build_body {
+        0
+    } else if !need_link_hrefs && n > 512 {
+        n / 3
+    } else if n > 16384 {
+        16384
+    } else if n > 512 {
+        n / 4
+    } else {
+        n
+    }
     let body_buf = std.bytes.Bytes.with_capacity(body_cap)
     let body_pending_space = false
     let body_word_count: u64 = 0
@@ -2006,6 +2222,7 @@ priv fn parse_document_core(
     let link_single_start: u64 = 0
     let link_single_end: u64 = 0
     let link_text_over_32 = false
+    let link_is_non_nav = false
 
     let link_sec_words: u64 = 0
     let link_sec_starts_ws = false
@@ -2070,21 +2287,61 @@ priv fn parse_document_core(
                                         section_in_word = false
                                     }
                                 }
-                                let ltxt = if audit_mode && link_text_over_32 {
-                                    link_pending_space = false
-                                    ""
-                                } else {
-                                    take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+                                if has_link_summary && !link_is_non_nav {
+                                    if link_is_external {
+                                        outbound_link_count += 1
+                                    } else {
+                                        internal_link_count += 1
+                                    }
                                 }
-                                links.push(LinkInfo {
-                                    href: std.mem.replace(mut link_href, ""),
-                                    text: move ltxt,
-                                    rel: std.mem.replace(mut link_rel, ""),
-                                    is_external: link_is_external,
-                                })
+                                if summary_only && has_link_summary {
+                                    if !link_is_non_nav && !link_text_over_32 && generic_anchors.len() < 5 {
+                                        check_and_record_generic_anchor(
+                                            html, hb,
+                                            mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end,
+                                            mut tag_scratch, mut generic_anchors,
+                                        )
+                                    } else {
+                                        link_pending_space = false
+                                        link_single_start = 0
+                                        link_single_end = 0
+                                        if !link_buf.is_empty() {
+                                            link_buf.clear()
+                                        }
+                                    }
+                                    if need_link_hrefs && !link_is_non_nav && !link_is_external {
+                                        links.push(LinkInfo {
+                                            href: std.mem.replace(mut link_href, ""),
+                                            text: "",
+                                            rel: "",
+                                            is_external: false,
+                                        })
+                                    } else {
+                                        link_href = ""
+                                    }
+                                } else {
+                                    let ltxt = if audit_mode && link_text_over_32 {
+                                        link_pending_space = false
+                                        ""
+                                    } else {
+                                        take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+                                    }
+                                    if has_link_summary && !link_is_non_nav && generic_anchors.len() < 5 && !ltxt.is_empty() && ltxt.len() <= 32 {
+                                        if html_is_generic_anchor_bytes(ltxt, mut tag_scratch) {
+                                            generic_anchors.push("'$ltxt'")
+                                        }
+                                    }
+                                    links.push(LinkInfo {
+                                        href: std.mem.replace(mut link_href, ""),
+                                        text: move ltxt,
+                                        rel: std.mem.replace(mut link_rel, ""),
+                                        is_external: link_is_external,
+                                    })
+                                }
                                 in_link = false
                                 link_is_card = false
                                 link_text_over_32 = false
+                                link_is_non_nav = false
                                 link_sec_words = 0
                                 link_sec_starts_ws = false
                                 link_sec_has_text = false
@@ -2104,7 +2361,9 @@ priv fn parse_document_core(
                             if in_title && title.is_empty() {
                                 title = take_target_str(html, mut title_buf, mut title_pending_space, mut title_single_start, mut title_single_end)
                             } else {
-                                title_buf.clear()
+                                if !title_buf.is_empty() {
+                                    title_buf.clear()
+                                }
                                 title_pending_space = false
                                 title_single_start = 0
                                 title_single_end = 0
@@ -2113,13 +2372,43 @@ priv fn parse_document_core(
                         } else {
                             let hlevel = heading_level_of(k)
                             if hlevel > 0 && active_heading_level == hlevel {
-                                let htxt = if audit_mode && !need_kp_text && hlevel >= 2 {
-                                    take_heading_audit_str(hb, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+                                if skip_heading_vec {
+                                    record_heading_summary(
+                                        html, hb, hlevel,
+                                        mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end,
+                                        mut h1_count, mut h1_text, mut heading_count, mut sub_count,
+                                        mut question_headings, mut prev_heading_level, mut skipped_heading_desc,
+                                    )
                                 } else {
-                                    take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
-                                }
-                                if !htxt.is_empty() {
-                                    headings.push(Heading { level: hlevel, text: move htxt })
+                                    let htxt = if audit_mode && !need_kp_text && hlevel >= 2 {
+                                        take_heading_audit_str(hb, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+                                    } else {
+                                        take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+                                    }
+                                    if !htxt.is_empty() {
+                                        if has_heading_summary {
+                                            heading_count += 1
+                                            if hlevel == 1 {
+                                                h1_count += 1
+                                                if h1_text.is_empty() {
+                                                    h1_text = htxt.clone()
+                                                }
+                                                if is_question_heading_bytes(htxt) {
+                                                    question_headings += 1
+                                                }
+                                            } else {
+                                                sub_count += 1
+                                                if htxt == "?" {
+                                                    question_headings += 1
+                                                }
+                                            }
+                                            if prev_heading_level > 0 && hlevel > prev_heading_level + 1 {
+                                                skipped_heading_desc.push("h$prev_heading_level->h$hlevel")
+                                            }
+                                            prev_heading_level = hlevel
+                                        }
+                                        headings.push(Heading { level: hlevel, text: move htxt })
+                                    }
                                 }
                                 active_heading_level = 0
                             }
@@ -2181,16 +2470,29 @@ priv fn parse_document_core(
                 if k == TAG_IMG {
                     let has_a = ta.a1.present
                     if audit_mode {
-                        let alt = if !has_a {
-                            ""
-                        } else if need_kp_text {
-                            decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
-                        } else if span_is_non_blank(html, hb, ta.a1, mut tag_scratch) {
-                            "x"
+                        if has_img_summary {
+                            img_total += 1
+                            if !has_a {
+                                img_missing_alt += 1
+                                if !skip_img_vec {
+                                    images.push(ImageInfo { src: "", alt: "", has_alt: false })
+                                }
+                            } else if span_is_non_blank(html, hb, ta.a1, mut tag_scratch) {
+                                img_non_empty_alt += 1
+                                if !skip_img_vec {
+                                    images.push(ImageInfo { src: "", alt: "x", has_alt: true })
+                                }
+                            } else if !skip_img_vec {
+                                images.push(ImageInfo { src: "", alt: "", has_alt: true })
+                            }
                         } else {
-                            ""
+                            let alt = if has_a {
+                                decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
+                            } else {
+                                ""
+                            }
+                            images.push(ImageInfo { src: "", alt: move alt, has_alt: has_a })
                         }
-                        images.push(ImageInfo { src: "", alt: move alt, has_alt: has_a })
                     } else {
                         let src = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
                         let alt = if has_a {
@@ -2208,9 +2510,13 @@ priv fn parse_document_core(
                         if audit_mode {
                             let href_b = attr_trimmed_bytes(hb, ta.a0, mut tag_scratch)
                             let non_nav = is_non_navigational_href_bytes(href_b)
+                            link_is_non_nav = non_nav
                             if non_nav {
                                 link_href = ""
                                 link_is_external = false
+                                if summary_only {
+                                    link_text_over_32 = true
+                                }
                             } else {
                                 let ext = is_external_href_bytes(href_b, base_host)
                                 link_is_external = ext
@@ -2219,11 +2525,15 @@ priv fn parse_document_core(
                                 } else {
                                     link_href = "/"
                                 }
+                                if summary_only && generic_anchors.len() >= 5 {
+                                    link_text_over_32 = true
+                                }
                             }
                             link_rel = ""
                         } else {
                             link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
                             link_is_external = is_external_href_bytes(link_href, base_host)
+                            link_is_non_nav = false
                             link_rel = if ta.a1.present {
                                 decode_span_trimmed(html, hb, ta.a1, mut tag_scratch)
                             } else {
@@ -2480,7 +2790,6 @@ priv fn parse_document_core(
         let want_para_now = want_body && in_paragraph && !link_is_card
         let want_sec_now = want_body && active_heading_level == 0 && structured_depth == 0 && !link_is_card
 
-        // Ultra-fast no-body, no-target word-count-only path (skips card entity decoding!)
         if want_body && !build_body && !want_para_now && !want_sec_now && !want_heading && !want_link {
             count_words_dirty_no_body(raw, first_amp, te, mut text_scratch, mut body_word_count, mut body_in_word)
             continue
@@ -2682,27 +2991,86 @@ priv fn parse_document_core(
         }
     }
     if active_heading_level > 0 {
-        let htxt = if audit_mode && !need_kp_text && active_heading_level >= 2 {
-            take_heading_audit_str(hb, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+        if skip_heading_vec {
+            record_heading_summary(
+                html, hb, active_heading_level,
+                mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end,
+                mut h1_count, mut h1_text, mut heading_count, mut sub_count,
+                mut question_headings, mut prev_heading_level, mut skipped_heading_desc,
+            )
         } else {
-            take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
-        }
-        if !htxt.is_empty() {
-            headings.push(Heading { level: active_heading_level, text: move htxt })
+            let htxt = if audit_mode && !need_kp_text && active_heading_level >= 2 {
+                take_heading_audit_str(hb, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+            } else {
+                take_target_str(html, mut heading_buf, mut heading_pending_space, mut heading_single_start, mut heading_single_end)
+            }
+            if !htxt.is_empty() {
+                if has_heading_summary {
+                    heading_count += 1
+                    if active_heading_level == 1 {
+                        h1_count += 1
+                        if h1_text.is_empty() {
+                            h1_text = htxt.clone()
+                        }
+                        if is_question_heading_bytes(htxt) {
+                            question_headings += 1
+                        }
+                    } else {
+                        sub_count += 1
+                        if htxt == "?" {
+                            question_headings += 1
+                        }
+                    }
+                    if prev_heading_level > 0 && active_heading_level > prev_heading_level + 1 {
+                        skipped_heading_desc.push("h$prev_heading_level->h$active_heading_level")
+                    }
+                }
+                headings.push(Heading { level: active_heading_level, text: move htxt })
+            }
         }
     }
     if in_link {
-        let ltxt = if audit_mode && link_text_over_32 {
-            ""
-        } else {
-            take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+        if has_link_summary && !link_is_non_nav {
+            if link_is_external {
+                outbound_link_count += 1
+            } else {
+                internal_link_count += 1
+            }
         }
-        links.push(LinkInfo {
-            href: std.mem.replace(mut link_href, ""),
-            text: move ltxt,
-            rel: std.mem.replace(mut link_rel, ""),
-            is_external: link_is_external,
-        })
+        if summary_only && has_link_summary {
+            if !link_is_non_nav && !link_text_over_32 && generic_anchors.len() < 5 {
+                check_and_record_generic_anchor(
+                    html, hb,
+                    mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end,
+                    mut tag_scratch, mut generic_anchors,
+                )
+            }
+            if need_link_hrefs && !link_is_non_nav && !link_is_external {
+                links.push(LinkInfo {
+                    href: std.mem.replace(mut link_href, ""),
+                    text: "",
+                    rel: "",
+                    is_external: false,
+                })
+            }
+        } else {
+            let ltxt = if audit_mode && link_text_over_32 {
+                ""
+            } else {
+                take_target_str(html, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+            }
+            if has_link_summary && !link_is_non_nav && generic_anchors.len() < 5 && !ltxt.is_empty() && ltxt.len() <= 32 {
+                if html_is_generic_anchor_bytes(ltxt, mut tag_scratch) {
+                    generic_anchors.push("'$ltxt'")
+                }
+            }
+            links.push(LinkInfo {
+                href: std.mem.replace(mut link_href, ""),
+                text: move ltxt,
+                rel: std.mem.replace(mut link_rel, ""),
+                is_external: link_is_external,
+            })
+        }
     }
     if section_words > 0 {
         section_word_counts.push(section_words)
@@ -2740,11 +3108,29 @@ priv fn parse_document_core(
         table_count: table_count,
         section_word_counts: move section_word_counts,
     }
-    AuditParsedDoc { doc: move doc, body_word_count: body_word_count }
+    AuditParsedDoc {
+        doc: move doc,
+        body_word_count: body_word_count,
+        has_img_summary: has_img_summary,
+        img_total: img_total,
+        img_missing_alt: img_missing_alt,
+        img_non_empty_alt: img_non_empty_alt,
+        has_heading_summary: has_heading_summary,
+        h1_count: h1_count,
+        h1_text: move h1_text,
+        heading_count: heading_count,
+        sub_count: sub_count,
+        question_headings: question_headings,
+        skipped_heading_desc: move skipped_heading_desc,
+        has_link_summary: has_link_summary,
+        internal_link_count: internal_link_count,
+        outbound_link_count: outbound_link_count,
+        generic_anchors: move generic_anchors,
+    }
 }
 
 pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
-    parse_document_core(html, base_url, false, true, true, true).doc
+    parse_document_core(html, base_url, false, false, true, true, true).doc
 }
 
 pub fn parse_document_for_audit(
@@ -2754,50 +3140,63 @@ pub fn parse_document_for_audit(
     need_kp_text: bool,
     need_link_hrefs: bool,
 ) -> AuditParsedDoc {
-    let parsed = parse_document_core(html, base_url, true, need_body_text, need_kp_text, need_link_hrefs)
+    let parsed = parse_document_core(html, base_url, true, false, need_body_text, need_kp_text, need_link_hrefs)
     if !need_body_text && (parsed.doc.paragraphs.is_empty() || parsed.doc.lang.is_empty()) {
-        return parse_document_core(html, base_url, true, true, need_kp_text, need_link_hrefs)
+        return parse_document_core(html, base_url, true, false, true, need_kp_text, need_link_hrefs)
+    }
+    parsed
+}
+
+// Summary-only entry point: skips building doc.images, doc.headings, and (when !need_link_hrefs)
+// doc.links Vecs completely, returning all audit counters inline on AuditParsedDoc.
+pub fn parse_document_for_audit_summary(
+    html: str,
+    base_url: str,
+    need_body_text: bool,
+    need_kp_text: bool,
+    need_link_hrefs: bool,
+) -> AuditParsedDoc {
+    let parsed = parse_document_core(html, base_url, true, true, need_body_text, need_kp_text, need_link_hrefs)
+    if !need_body_text && (parsed.doc.paragraphs.is_empty() || parsed.doc.lang.is_empty()) {
+        return parse_document_core(html, base_url, true, true, true, need_kp_text, need_link_hrefs)
     }
     parsed
 }
 
 test "parse_document_for_audit matches parse_document on audit invariants" {
     let html = """
-        <!DOCTYPE html><html lang="en"><head><title>Audit Test &amp; Guide</title></head><body><h1>Main Heading</h1><h2>How does caching work?</h2><h3>Regular subheading</h3><p>First paragraph with <b>bold</b> words and &middot; symbols.</p><a href="/about">click here</a><a href="https://other.org/x">External link text that is definitely longer than thirty two bytes</a><a href="#top">Top</a><img src="/a.jpg" alt="Nice photo"><img src="/b.jpg" alt="   "><img src="/c.jpg"></body></html>
+        <!DOCTYPE html><html lang="en"><head><title>Audit Test &amp; Guide</title></head><body><h1>Main Heading</h1><h2>How does caching work?</h2><h4>Skipped subheading</h4><p>First paragraph with <b>bold</b> words and &middot; symbols.</p><a href="/about">click here</a><a href="https://other.org/x">External link text that is definitely longer than thirty two bytes</a><a href="#top">Top</a><img src="/a.jpg" alt="Nice photo"><img src="/b.jpg" alt="   "><img src="/c.jpg"></body></html>
         """
     let full = parse_document(html, "https://example.com/page")
     let full_wc = count_words(full.body_text)
 
-    let fast = parse_document_for_audit(html, "https://example.com/page", false, false, false)
+    let fast = parse_document_for_audit_summary(html, "https://example.com/page", false, false, false)
     assert(fast.body_word_count == full_wc)
     assert(fast.doc.title == full.title)
     assert(fast.doc.lang == full.lang)
     assert(fast.doc.paragraphs.len() == full.paragraphs.len())
     assert(fast.doc.paragraphs[0] == full.paragraphs[0])
     assert(fast.doc.section_word_counts.len() == full.section_word_counts.len())
-    assert(fast.doc.headings.len() == 3)
-    assert(fast.doc.headings[0].text == "Main Heading")
-    assert(fast.doc.headings[1].text == "?")
-    assert(fast.doc.headings[2].text == "x")
-    assert(fast.doc.images.len() == 3)
-    assert(fast.doc.images[0].has_alt && fast.doc.images[0].alt == "x")
-    assert(fast.doc.images[1].has_alt && fast.doc.images[1].alt == "")
-    assert(!fast.doc.images[2].has_alt && fast.doc.images[2].alt == "")
-    assert(fast.doc.links.len() == 3)
-    assert(fast.doc.links[0].href == "/" && !fast.doc.links[0].is_external && fast.doc.links[0].text == "click here")
-    assert(fast.doc.links[1].href == "/" && fast.doc.links[1].is_external && fast.doc.links[1].text == "")
-    assert(fast.doc.links[2].href == "" && !fast.doc.links[2].is_external)
+    assert(fast.has_img_summary && fast.doc.images.is_empty())
+    assert(fast.img_total == 3 && fast.img_missing_alt == 1 && fast.img_non_empty_alt == 1)
+    assert(fast.has_heading_summary && fast.doc.headings.is_empty())
+    assert(fast.h1_count == 1 && fast.h1_text == "Main Heading")
+    assert(fast.heading_count == 3 && fast.sub_count == 2 && fast.question_headings == 1)
+    assert(fast.skipped_heading_desc.len() == 1 && fast.skipped_heading_desc[0] == "h2->h4")
+    assert(fast.has_link_summary && fast.doc.links.is_empty())
+    assert(fast.internal_link_count == 1 && fast.outbound_link_count == 1)
+    assert(fast.generic_anchors.len() == 1 && fast.generic_anchors[0] == "'click here'")
 
-    let site = parse_document_for_audit(html, "https://example.com/page", true, false, true)
+    let site = parse_document_for_audit_summary(html, "https://example.com/page", true, false, true)
     assert(site.body_word_count == full_wc)
     assert(site.doc.body_text == full.body_text)
-    assert(site.doc.links[0].href == "/about")
-    assert(site.doc.links[1].href == "/" && site.doc.links[1].is_external)
-    assert(site.doc.links[2].href == "")
+    assert(site.doc.links.len() == 1 && site.doc.links[0].href == "/about")
+    assert(site.internal_link_count == 1 && site.outbound_link_count == 1)
+    assert(site.generic_anchors.len() == 1 && site.generic_anchors[0] == "'click here'")
 
     // Fallback when lang is missing
     let no_lang = "<html><body><p>Hello world from fallback.</p></body></html>"
-    let fb = parse_document_for_audit(no_lang, "", false, false, false)
+    let fb = parse_document_for_audit_summary(no_lang, "", false, false, false)
     assert(fb.doc.body_text == "Hello world from fallback.")
     assert(fb.body_word_count == 4)
 }
