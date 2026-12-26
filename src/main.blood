@@ -1,0 +1,932 @@
+namespace vrakhir
+
+pub struct CliError {
+    pub message: str,
+}
+
+pub struct CheckArgs {
+    pub target: str,
+    pub keyphrases: Vec<str>,
+    pub keyphrases_raw: str,
+    pub synonyms: Vec<str>,
+    pub lang: str,
+    pub format: str,
+    pub verbose: bool,
+    pub fail_on: str,
+    pub url: str,
+    pub note: str,
+    pub project: str,
+    pub db_path: str,
+    pub no_save: bool,
+}
+
+pub struct SiteArgs {
+    pub target: str,
+    pub max_pages: u64,
+    pub format: str,
+    pub verbose: bool,
+    pub fail_on: str,
+    pub note: str,
+    pub project: str,
+    pub db_path: str,
+    pub no_save: bool,
+}
+
+pub struct HistoryArgs {
+    pub target: str,
+    pub project: str,
+    pub limit: u64,
+    pub db_path: str,
+    pub format: str,
+}
+
+pub struct DiffArgs {
+    pub target: str,
+    pub run_a: u64,
+    pub run_b: u64,
+    pub by_ids: bool,
+    pub db_path: str,
+    pub format: str,
+}
+
+pub struct NoteArgs {
+    pub run_id: u64,
+    pub note: str,
+    pub db_path: str,
+}
+
+pub enum CliCommand {
+    Help,
+    Version,
+    Check(CheckArgs),
+    Site(SiteArgs),
+    History(HistoryArgs),
+    Diff(DiffArgs),
+    Note(NoteArgs),
+}
+
+priv fn split_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.trim().is_empty() {
+        return out
+    }
+    let parts = raw.split(",")
+    let n = parts.len()
+    for i in 0..n {
+        let item = parts[i].trim()
+        if !item.is_empty() {
+            out.push(move item)
+        }
+    }
+    out
+}
+
+priv fn validate_format(fmt: str) -> str fails { CliError } {
+    let lower = to_ascii_lower(fmt.trim())
+    if lower == "compact" || lower == "json" || lower == "markdown" || lower == "md" {
+        lower
+    } else {
+        fail CliError { message: "invalid --format '$fmt' (expected compact, json, or markdown)" }
+    }
+}
+
+priv fn validate_fail_on(val: str) -> str fails { CliError } {
+    let lower = to_ascii_lower(val.trim())
+    if lower.is_empty() || lower == "error" || lower == "warning" {
+        lower
+    } else {
+        fail CliError { message: "invalid --fail-on '$val' (expected error or warning)" }
+    }
+}
+
+priv fn validate_lang(val: str) -> str fails { CliError } {
+    let lower = to_ascii_lower(val.trim())
+    if lower == "en" || lower == "es" || lower == "auto" {
+        lower
+    } else {
+        fail CliError { message: "invalid --lang '$val' (expected en, es, or auto)" }
+    }
+}
+
+priv fn next_arg(args: Vec<str>, idx: u64, flag: str) -> str fails { CliError } {
+    if idx + 1 >= args.len() {
+        fail CliError { message: "missing value for $flag" }
+    }
+    args[idx + 1].clone()
+}
+
+priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
+    let target = ""
+    let keyphrases_raw = ""
+    let synonyms_raw = ""
+    let lang = "auto"
+    let format = "compact"
+    let verbose = false
+    let fail_on = ""
+    let url = ""
+    let note = ""
+    let project = ""
+    let db_path = ""
+    let no_save = false
+
+    let i: u64 = 1
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--keyphrase" || a == "--keyphrases" || a == "-k" {
+            keyphrases_raw = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--synonyms" {
+            synonyms_raw = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--lang" {
+            lang = validate_lang(next_arg(args, i, a)?)?
+            i += 2
+        } else if a == "--format" || a == "-f" {
+            format = validate_format(next_arg(args, i, a)?)?
+            i += 2
+        } else if a == "--verbose" || a == "-v" {
+            verbose = true
+            i += 1
+        } else if a == "--fail-on" {
+            fail_on = validate_fail_on(next_arg(args, i, a)?)?
+            i += 2
+        } else if a == "--url" {
+            url = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--note" {
+            note = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--project" {
+            project = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--db" {
+            db_path = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--no-save" {
+            no_save = true
+            i += 1
+        } else if a.starts_with("-") && a != "-" {
+            fail CliError { message: "unknown option for check: $a" }
+        } else if target.is_empty() {
+            target = a.clone()
+            i += 1
+        } else {
+            fail CliError { message: "unexpected positional argument for check: $a" }
+        }
+    }
+
+    if target.is_empty() {
+        fail CliError { message: "usage: vrakhir check <file|url|-> [options]" }
+    }
+
+    CheckArgs {
+        target: target,
+        keyphrases: split_csv(keyphrases_raw),
+        keyphrases_raw: keyphrases_raw,
+        synonyms: split_csv(synonyms_raw),
+        lang: lang,
+        format: format,
+        verbose: verbose,
+        fail_on: fail_on,
+        url: url,
+        note: note,
+        project: project,
+        db_path: db_path,
+        no_save: no_save,
+    }
+}
+
+priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
+    let target = ""
+    let max_pages: u64 = 25
+    let format = "compact"
+    let verbose = false
+    let fail_on = ""
+    let note = ""
+    let project = ""
+    let db_path = ""
+    let no_save = false
+
+    let i: u64 = 1
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--max-pages" {
+            let raw = next_arg(args, i, a)?
+            let parsed = std.num.parse_u64(raw) catch {
+                std.Malformed { .. } => fail CliError { message: "invalid --max-pages '$raw'" },
+                std.Overflow { .. } => fail CliError { message: "invalid --max-pages '$raw'" },
+            }
+            if parsed == 0 {
+                fail CliError { message: "--max-pages must be >= 1" }
+            }
+            max_pages = parsed
+            i += 2
+        } else if a == "--format" || a == "-f" {
+            format = validate_format(next_arg(args, i, a)?)?
+            i += 2
+        } else if a == "--verbose" || a == "-v" {
+            verbose = true
+            i += 1
+        } else if a == "--fail-on" {
+            fail_on = validate_fail_on(next_arg(args, i, a)?)?
+            i += 2
+        } else if a == "--note" {
+            note = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--project" {
+            project = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--db" {
+            db_path = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--no-save" {
+            no_save = true
+            i += 1
+        } else if a.starts_with("-") {
+            fail CliError { message: "unknown option for site: $a" }
+        } else if target.is_empty() {
+            target = a.clone()
+            i += 1
+        } else {
+            fail CliError { message: "unexpected positional argument for site: $a" }
+        }
+    }
+
+    if target.is_empty() {
+        fail CliError { message: "usage: vrakhir site <base-url|dir> [options]" }
+    }
+
+    SiteArgs {
+        target: target,
+        max_pages: max_pages,
+        format: format,
+        verbose: verbose,
+        fail_on: fail_on,
+        note: note,
+        project: project,
+        db_path: db_path,
+        no_save: no_save,
+    }
+}
+
+priv fn parse_history_args(args: Vec<str>) -> HistoryArgs fails { CliError } {
+    let target = ""
+    let project = ""
+    let limit: u64 = 20
+    let db_path = ""
+    let format = "compact"
+
+    let i: u64 = 1
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--project" {
+            project = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--limit" {
+            let raw = next_arg(args, i, a)?
+            limit = std.num.parse_u64(raw) catch {
+                std.Malformed { .. } => fail CliError { message: "invalid --limit '$raw'" },
+                std.Overflow { .. } => fail CliError { message: "invalid --limit '$raw'" },
+            }
+            i += 2
+        } else if a == "--db" {
+            db_path = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--format" || a == "-f" {
+            format = validate_format(next_arg(args, i, a)?)?
+            i += 2
+        } else if a.starts_with("-") {
+            fail CliError { message: "unknown option for history: $a" }
+        } else if target.is_empty() {
+            target = a.clone()
+            i += 1
+        } else {
+            fail CliError { message: "unexpected positional argument for history: $a" }
+        }
+    }
+
+    HistoryArgs {
+        target: target,
+        project: project,
+        limit: limit,
+        db_path: db_path,
+        format: format,
+    }
+}
+
+priv fn parse_diff_args(args: Vec<str>) -> DiffArgs fails { CliError } {
+    let pos: Vec<str> = []
+    let db_path = ""
+    let format = "compact"
+
+    let i: u64 = 1
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--db" {
+            db_path = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--format" || a == "-f" {
+            format = validate_format(next_arg(args, i, a)?)?
+            i += 2
+        } else if a.starts_with("-") {
+            fail CliError { message: "unknown option for diff: $a" }
+        } else {
+            pos.push(a.clone())
+            i += 1
+        }
+    }
+
+    if pos.len() == 1 {
+        return DiffArgs {
+            target: pos[0].clone(),
+            run_a: 0,
+            run_b: 0,
+            by_ids: false,
+            db_path: db_path,
+            format: format,
+        }
+    }
+    if pos.len() == 2 {
+        let a = std.num.parse_u64(pos[0]) catch {
+            std.Malformed { .. } => fail CliError { message: "invalid run_a '${pos[0]}'" },
+            std.Overflow { .. } => fail CliError { message: "invalid run_a '${pos[0]}'" },
+        }
+        let b = std.num.parse_u64(pos[1]) catch {
+            std.Malformed { .. } => fail CliError { message: "invalid run_b '${pos[1]}'" },
+            std.Overflow { .. } => fail CliError { message: "invalid run_b '${pos[1]}'" },
+        }
+        return DiffArgs {
+            target: "",
+            run_a: a,
+            run_b: b,
+            by_ids: true,
+            db_path: db_path,
+            format: format,
+        }
+    }
+    fail CliError { message: "usage: vrakhir diff <target | run_a run_b> [--db PATH] [--format compact|json|markdown]" }
+}
+
+priv fn parse_note_args(args: Vec<str>) -> NoteArgs fails { CliError } {
+    let pos: Vec<str> = []
+    let db_path = ""
+
+    let i: u64 = 1
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--db" {
+            db_path = next_arg(args, i, a)?
+            i += 2
+        } else if a.starts_with("-") {
+            fail CliError { message: "unknown option for note: $a" }
+        } else {
+            pos.push(a.clone())
+            i += 1
+        }
+    }
+
+    if pos.len() != 2 {
+        fail CliError { message: "usage: vrakhir note <run_id|last> \"<note>\" [--db PATH]" }
+    }
+
+    let id_str = to_ascii_lower(pos[0].trim())
+    let run_id: u64 = if id_str == "last" || id_str == "latest" {
+        0
+    } else {
+        std.num.parse_u64(id_str) catch {
+            std.Malformed { .. } => fail CliError { message: "invalid run_id '${pos[0]}' (expected number or 'last')" },
+            std.Overflow { .. } => fail CliError { message: "invalid run_id '${pos[0]}' (expected number or 'last')" },
+        }
+    }
+
+    NoteArgs {
+        run_id: run_id,
+        note: pos[1].clone(),
+        db_path: db_path,
+    }
+}
+
+pub fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
+    if args.is_empty() {
+        return CliCommand.Help
+    }
+    let cmd = args[0]
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        return CliCommand.Help
+    }
+    if cmd == "--version" || cmd == "-V" || cmd == "version" {
+        return CliCommand.Version
+    }
+    if cmd == "check" {
+        return CliCommand.Check(parse_check_args(args)?)
+    }
+    if cmd == "site" {
+        return CliCommand.Site(parse_site_args(args)?)
+    }
+    if cmd == "history" {
+        return CliCommand.History(parse_history_args(args)?)
+    }
+    if cmd == "diff" {
+        return CliCommand.Diff(parse_diff_args(args)?)
+    }
+    if cmd == "note" {
+        return CliCommand.Note(parse_note_args(args)?)
+    }
+    fail CliError { message: "unknown command '$cmd' (run 'vrakhir --help' for usage)" }
+}
+
+pub fn help_text() -> str {
+    let out = ""
+    out.push("vrakhir 0.1.0 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
+    out.push("USAGE:\n")
+    out.push("  vrakhir check <file|url|-> [options]\n")
+    out.push("  vrakhir site <base-url|dir> [options]\n")
+    out.push("  vrakhir history [target] [--project P] [--limit N] [--db PATH] [--format compact|json|markdown]\n")
+    out.push("  vrakhir diff <target | run_a run_b> [--db PATH] [--format compact|json|markdown]\n")
+    out.push("  vrakhir note <run_id|last> \"<note>\" [--db PATH]\n")
+    out.push("  vrakhir --help | --version\n\n")
+    out.push("CHECK OPTIONS:\n")
+    out.push("  --keyphrase \"k1,k2\"    Focus keyphrases (up to 5, comma-separated)\n")
+    out.push("  --synonyms \"s1,s2\"     Keyphrase synonyms (comma-separated)\n")
+    out.push("  --lang en|es|auto      Language for readability & checks (default: auto)\n")
+    out.push("  --url <url>            Page or canonical URL for slug & link checks\n")
+    out.push("  --format compact|json|markdown  Output format (default: compact)\n")
+    out.push("  --verbose              Include passing checks in compact/markdown output\n")
+    out.push("  --fail-on error|warning  Exit 1 if errors (or warnings) are present\n")
+    out.push("  --note \"<text>\"        Attach a reason/context note to the saved run\n")
+    out.push("  --project <name>       Project label for history (default: cwd name)\n")
+    out.push("  --db <path>            SQLite DB path (default: $$VRAKHIR_DB or <bin>/vrakhir.db)\n")
+    out.push("  --no-save              Do not record this run in vrakhir.db\n\n")
+    out.push("SITE OPTIONS:\n")
+    out.push("  --max-pages N          Max pages to audit (default: 25)\n")
+    out.push("  --format, --verbose, --fail-on, --note, --project, --db, --no-save\n\n")
+    out.push("EXIT CODES:\n")
+    out.push("  0  OK\n")
+    out.push("  1  Failed --fail-on threshold\n")
+    out.push("  2  CLI usage or IO error\n")
+    out
+}
+
+pub fn should_fail_threshold(score: PageScore, fail_on: str) -> bool {
+    if fail_on == "error" {
+        score.errors > 0
+    } else if fail_on == "warning" {
+        score.errors > 0 || score.warnings > 0
+    } else {
+        false
+    }
+}
+
+pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditReport {
+    let doc = parse_document(html, opts.url)
+    let detected_lang = detect_language(doc, opts)
+    let effective_opts = AuditOptions {
+        url: opts.url.clone(),
+        keyphrases: opts.keyphrases.clone(),
+        synonyms: opts.synonyms.clone(),
+        lang: detected_lang.clone(),
+    }
+
+    let checks: Vec<CheckResult> = []
+    let seo_checks = run_seo_checks(doc, effective_opts)
+    let read_checks = run_readability_checks(doc, effective_opts)
+    let aeo_checks = run_page_aeo_checks(doc)
+
+    for c in seo_checks {
+        checks.push(c.clone())
+    }
+    for c in read_checks {
+        checks.push(c.clone())
+    }
+    for c in aeo_checks {
+        checks.push(c.clone())
+    }
+
+    let score = score_checks(checks)
+    AuditReport {
+        target: target.clone(),
+        lang: detected_lang,
+        word_count: count_words(doc.body_text),
+        score: score,
+        checks: checks,
+    }
+}
+
+priv fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(s)
+    std.sys.Stdio.write_out(bytes) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("vrakhir: failed to write to stdout"),
+    }
+}
+
+priv fn resolve_project_name(override_name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if !override_name.trim().is_empty() {
+        return override_name.trim()
+    }
+    let cwd = std.path.resolve(".") catch {
+        std.sys.IoError { .. } => std.sys.Env.var("PWD") ?? "default",
+    }
+    if !cwd.is_empty() && cwd != "default" {
+        let name = std.path.file_name_in(std.path.host_flavor(), cwd) catch {
+            NotFound => "default",
+        }
+        if !name.is_empty() {
+            return name
+        }
+    }
+    "default"
+}
+
+priv fn prefix_page_checks(page_label: str, checks: Vec<CheckResult>, mut out: Vec<CheckResult>) {
+    for c in checks {
+        out.push(CheckResult {
+            id: "$page_label:${c.id}",
+            category: c.category.clone(),
+            severity: c.severity.clone(),
+            title: "[$page_label] ${c.title}",
+            detail: c.detail.clone(),
+            fix: c.fix.clone(),
+        })
+    }
+}
+
+priv fn extract_internal_links(doc: HtmlDocument) -> Vec<str> {
+    let out: Vec<str> = []
+    for link in doc.links {
+        if !link.is_external && !link.href.is_empty() {
+            out.push(link.href.clone())
+        }
+    }
+    out
+}
+
+priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let html = load_html(cfg.target) catch {
+        FetchError { message } => {
+            std.sys.Stdio.eprintln("vrakhir error: $message")
+            return 2
+        },
+    }
+
+    let effective_url = if !cfg.url.is_empty() {
+        cfg.url.clone()
+    } else if is_http_url(cfg.target) {
+        cfg.target.clone()
+    } else {
+        ""
+    }
+
+    let opts = AuditOptions {
+        url: effective_url,
+        keyphrases: cfg.keyphrases.clone(),
+        synonyms: cfg.synonyms.clone(),
+        lang: cfg.lang.clone(),
+    }
+    let report = audit_html_document(cfg.target, html, opts)
+
+    let run_id: u64 = 0
+    let diff: Option<RunDiff> = .None
+    if !cfg.no_save {
+        let db_path = resolve_db_path(cfg.db_path)
+        init_db(db_path)
+        let project = resolve_project_name(cfg.project)
+        run_id = save_run(db_path, project, "check", cfg.keyphrases_raw, cfg.note, report)
+        diff = diff_latest_for_target(db_path, report.target)
+    }
+
+    let rendered = format_report_with_diff(report, cfg.format, cfg.verbose, run_id, diff)
+    write_stdout(rendered)
+
+    if should_fail_threshold(report.score, cfg.fail_on) {
+        1
+    } else {
+        0
+    }
+}
+
+priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let all_checks: Vec<CheckResult> = []
+    let summaries: Vec<SitePageSummary> = []
+    let total_words: u64 = 0
+    let detected_lang = "en"
+    let lang_set = false
+
+    if is_http_url(cfg.target) {
+        let robots_opt = fetch_site_resource(cfg.target, "/robots.txt")
+        if robots_opt is .Some(robots_txt) {
+            for c in check_robots_txt(robots_txt) {
+                all_checks.push(c.clone())
+            }
+        } else {
+            all_checks.push(make_check(
+                "aeo-robots-missing",
+                Category.Aeo,
+                Severity.Warning,
+                "robots.txt not found",
+                "Could not fetch /robots.txt from ${origin_of_url(cfg.target)}.",
+                "Publish a /robots.txt file with explicit crawler rules and a Sitemap directive.",
+            ))
+        }
+
+        let llms_opt = fetch_site_resource(cfg.target, "/llms.txt")
+        if llms_opt is .Some(llms_txt) {
+            for c in check_llms_txt(llms_txt) {
+                all_checks.push(c.clone())
+            }
+        } else {
+            all_checks.push(make_check(
+                "aeo-llms-missing",
+                Category.Aeo,
+                Severity.Warning,
+                "llms.txt not found",
+                "Could not fetch /llms.txt from ${origin_of_url(cfg.target)}.",
+                "Add an /llms.txt file summarizing your site's key pages for AI assistants.",
+            ))
+        }
+
+        let page_urls: Vec<str> = []
+        let sitemap_opt = fetch_site_resource(cfg.target, "/sitemap.xml")
+        if sitemap_opt is .Some(sitemap_xml) {
+            for c in check_sitemap_xml(sitemap_xml, "") {
+                all_checks.push(c.clone())
+            }
+            page_urls = extract_sitemap_urls(sitemap_xml, cfg.max_pages)
+        } else {
+            all_checks.push(make_check(
+                "aeo-sitemap-missing",
+                Category.Aeo,
+                Severity.Warning,
+                "sitemap.xml not found",
+                "Could not fetch /sitemap.xml from ${origin_of_url(cfg.target)}.",
+                "Publish a valid /sitemap.xml listing canonical indexable URLs.",
+            ))
+        }
+
+        if page_urls.is_empty() {
+            page_urls.push(cfg.target.clone())
+        }
+
+        for page_url in page_urls {
+            let html = fetch_url(page_url) catch {
+                FetchError { message } => {
+                    all_checks.push(make_check(
+                        "$page_url:fetch-error",
+                        Category.Technical,
+                        Severity.Error,
+                        "[$page_url] Failed to fetch page",
+                        message,
+                        "Ensure the URL returns HTTP 200 with valid UTF-8 HTML.",
+                    ))
+                    continue
+                },
+            }
+            let base_opts = default_audit_options()
+            let opts = AuditOptions {
+                url: page_url.clone(),
+                keyphrases: base_opts.keyphrases,
+                synonyms: base_opts.synonyms,
+                lang: base_opts.lang,
+            }
+            let doc = parse_document(html, page_url)
+            let plang = detect_language(doc, opts)
+            if !lang_set {
+                detected_lang = plang.clone()
+                lang_set = true
+            }
+            let eff = AuditOptions {
+                url: page_url.clone(),
+                keyphrases: [],
+                synonyms: [],
+                lang: plang,
+            }
+            prefix_page_checks(page_url, run_seo_checks(doc, eff), mut all_checks)
+            prefix_page_checks(page_url, run_readability_checks(doc, eff), mut all_checks)
+            prefix_page_checks(page_url, run_page_aeo_checks(doc), mut all_checks)
+
+            let wc = count_words(doc.body_text)
+            total_words += wc
+            summaries.push(SitePageSummary {
+                url: page_url.clone(),
+                title: doc.title,
+                meta_description: doc.meta_description,
+                internal_links: extract_internal_links(doc),
+                body_text: doc.body_text,
+                word_count: wc,
+            })
+        }
+    } else {
+        let flavor = std.path.host_flavor()
+        let robots_path = std.path.join_in(flavor, cfg.target, "robots.txt")
+        if read_optional_file(robots_path) is .Some(robots_txt) {
+            for c in check_robots_txt(robots_txt) {
+                all_checks.push(c.clone())
+            }
+        } else {
+            all_checks.push(make_check(
+                "aeo-robots-missing",
+                Category.Aeo,
+                Severity.Warning,
+                "robots.txt not found",
+                "No robots.txt found in ${cfg.target}.",
+                "Add a robots.txt file with crawler directives and a Sitemap reference.",
+            ))
+        }
+
+        let llms_path = std.path.join_in(flavor, cfg.target, "llms.txt")
+        if read_optional_file(llms_path) is .Some(llms_txt) {
+            for c in check_llms_txt(llms_txt) {
+                all_checks.push(c.clone())
+            }
+        } else {
+            all_checks.push(make_check(
+                "aeo-llms-missing",
+                Category.Aeo,
+                Severity.Warning,
+                "llms.txt not found",
+                "No llms.txt found in ${cfg.target}.",
+                "Add an llms.txt file summarizing your site's structure for AI assistants.",
+            ))
+        }
+
+        let sitemap_path = std.path.join_in(flavor, cfg.target, "sitemap.xml")
+        if read_optional_file(sitemap_path) is .Some(sitemap_xml) {
+            for c in check_sitemap_xml(sitemap_xml, "") {
+                all_checks.push(c.clone())
+            }
+        } else {
+            all_checks.push(make_check(
+                "aeo-sitemap-missing",
+                Category.Aeo,
+                Severity.Warning,
+                "sitemap.xml not found",
+                "No sitemap.xml found in ${cfg.target}.",
+                "Add a sitemap.xml listing canonical site URLs.",
+            ))
+        }
+
+        let files = collect_html_files(cfg.target, cfg.max_pages) catch {
+            FetchError { message } => {
+                std.sys.Stdio.eprintln("vrakhir error: $message")
+                return 2
+            },
+        }
+        if files.is_empty() {
+            std.sys.Stdio.eprintln("vrakhir error: no HTML files found in ${cfg.target}")
+            return 2
+        }
+
+        for file_path in files {
+            let html = std.sys.Fs.read_text(file_path) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("vrakhir error: failed to read $file_path")
+                    return 2
+                },
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("vrakhir error: invalid UTF-8 in $file_path")
+                    return 2
+                },
+            }
+            let rel = std.path.relative(cfg.target, file_path)
+            let page_url = if rel.starts_with("/") { rel.clone() } else { "/$rel" }
+            let base_opts = default_audit_options()
+            let opts = AuditOptions {
+                url: page_url.clone(),
+                keyphrases: base_opts.keyphrases,
+                synonyms: base_opts.synonyms,
+                lang: base_opts.lang,
+            }
+            let doc = parse_document(html, "")
+            let plang = detect_language(doc, opts)
+            if !lang_set {
+                detected_lang = plang.clone()
+                lang_set = true
+            }
+            let eff = AuditOptions {
+                url: page_url.clone(),
+                keyphrases: [],
+                synonyms: [],
+                lang: plang,
+            }
+            prefix_page_checks(rel, run_seo_checks(doc, eff), mut all_checks)
+            prefix_page_checks(rel, run_readability_checks(doc, eff), mut all_checks)
+            prefix_page_checks(rel, run_page_aeo_checks(doc), mut all_checks)
+
+            let wc = count_words(doc.body_text)
+            total_words += wc
+            summaries.push(SitePageSummary {
+                url: page_url,
+                title: doc.title,
+                meta_description: doc.meta_description,
+                internal_links: extract_internal_links(doc),
+                body_text: doc.body_text,
+                word_count: wc,
+            })
+        }
+    }
+
+    for c in run_site_seo_checks(summaries) {
+        all_checks.push(c.clone())
+    }
+
+    let score = score_checks(all_checks)
+    let report = AuditReport {
+        target: cfg.target.clone(),
+        lang: detected_lang,
+        word_count: total_words,
+        score: score,
+        checks: all_checks,
+    }
+
+    let run_id: u64 = 0
+    let diff: Option<RunDiff> = .None
+    if !cfg.no_save {
+        let db_path = resolve_db_path(cfg.db_path)
+        init_db(db_path)
+        let project = resolve_project_name(cfg.project)
+        run_id = save_run(db_path, project, "site", "", cfg.note, report)
+        diff = diff_latest_for_target(db_path, report.target)
+    }
+
+    let rendered = format_report_with_diff(report, cfg.format, cfg.verbose, run_id, diff)
+    write_stdout(rendered)
+
+    if should_fail_threshold(report.score, cfg.fail_on) {
+        1
+    } else {
+        0
+    }
+}
+
+priv fn run_history_command(cfg: HistoryArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let db_path = resolve_db_path(cfg.db_path)
+    init_db(db_path)
+    let runs = list_history(db_path, cfg.target, cfg.project, cfg.limit)
+    write_stdout(format_history(runs, cfg.format))
+    0
+}
+
+priv fn run_diff_command(cfg: DiffArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let db_path = resolve_db_path(cfg.db_path)
+    init_db(db_path)
+    let diff_opt = if cfg.by_ids {
+        diff_runs(db_path, cfg.run_a, cfg.run_b)
+    } else {
+        diff_latest_for_target(db_path, cfg.target)
+    }
+    if diff_opt is .Some(d) {
+        write_stdout(format_diff(d, cfg.format))
+        0
+    } else {
+        std.sys.Stdio.eprintln("vrakhir: not enough recorded runs to compute diff")
+        2
+    }
+}
+
+priv fn run_note_command(cfg: NoteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let db_path = resolve_db_path(cfg.db_path)
+    init_db(db_path)
+    let ok = set_run_note(db_path, cfg.run_id, cfg.note)
+    if ok {
+        let label = if cfg.run_id == 0 { "latest run" } else { "run #${cfg.run_id}" }
+        write_stdout("Updated note on $label.\n")
+        0
+    } else {
+        std.sys.Stdio.eprintln("vrakhir: could not update note (run not found)")
+        2
+    }
+}
+
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let cmd = parse_cli_args(args) catch {
+        CliError { message } => {
+            std.sys.Stdio.eprintln("vrakhir error: $message")
+            return 2
+        },
+    }
+    match cmd {
+        CliCommand.Help => {
+            write_stdout(help_text())
+            0
+        },
+        CliCommand.Version => {
+            write_stdout("vrakhir 0.1.0\n")
+            0
+        },
+        CliCommand.Check(cfg) => run_check_command(cfg),
+        CliCommand.Site(cfg) => run_site_command(cfg),
+        CliCommand.History(cfg) => run_history_command(cfg),
+        CliCommand.Diff(cfg) => run_diff_command(cfg),
+        CliCommand.Note(cfg) => run_note_command(cfg),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_cli(std.os.args())
+    }
+}

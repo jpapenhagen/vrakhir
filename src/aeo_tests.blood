@@ -1,0 +1,198 @@
+namespace vrakhir
+
+priv fn find_aeo_check(checks: Vec<CheckResult>, id: str) -> Option<CheckResult> {
+    for c in checks {
+        if c.id == id {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+test "run_page_aeo_checks passes well-structured English AEO page" {
+    let html = """
+<html lang="en">
+<head>
+  <title>How Pour-Over Coffee Works</title>
+  <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"FAQPage","mainEntity":[]}
+  </script>
+</head>
+<body>
+  <h1>Complete Pour-Over Coffee Guide</h1>
+  <h2>How much coffee should you use per cup?</h2>
+  <p>Use a 1:16 coffee-to-water ratio for balanced pour-over flavor. For a standard 250 ml mug, weigh 15 grams of medium-fine ground coffee and pour hot water slowly in concentric circles.</p>
+  <ul>
+    <li>Grind 15g fresh beans</li>
+    <li>Heat 250ml water to 93C</li>
+    <li>Bloom for 30 seconds</li>
+  </ul>
+  <table>
+    <tr><th>Cup Size</th><th>Coffee</th><th>Water</th></tr>
+    <tr><td>1 cup</td><td>15g</td><td>250ml</td></tr>
+  </table>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/pour-over")
+    let checks = run_page_aeo_checks(doc)
+
+    let da = find_aeo_check(checks, "aeo-direct-answers")
+    assert da is .Some(c) && c.severity == "good"
+
+    let schema = find_aeo_check(checks, "aeo-schema-qa")
+    assert schema is .Some(c) && c.severity == "good"
+
+    let elems = find_aeo_check(checks, "aeo-structured-elements")
+    assert elems is .Some(c) && c.severity == "good"
+
+    let lang = find_aeo_check(checks, "aeo-html-lang")
+    assert lang is .Some(c) && c.severity == "good"
+
+    let heads = find_aeo_check(checks, "aeo-semantic-headings")
+    assert heads is .Some(c) && c.severity == "good"
+}
+
+test "run_page_aeo_checks supports Spanish question headings and HowTo schema" {
+    let html = """
+<html lang="es-ES">
+<head>
+  <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"HowTo","name":"Cómo preparar café filtrado"}
+  </script>
+</head>
+<body>
+  <h1>Guía de café filtrado en casa</h1>
+  <h2>¿Cómo calcular la proporción de agua y café?</h2>
+  <p>Para calcular la proporción ideal necesitás pesar los granos molidos, medir el volumen de agua caliente y controlar el tiempo de extracción. Con esos tres datos podés obtener una taza equilibrada.</p>
+  <ol>
+    <li>Pesá 15 gramos de café recién molido</li>
+    <li>Verté 250 ml de agua a 93 grados</li>
+  </ol>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/cafe-filtrado")
+    let checks = run_page_aeo_checks(doc)
+
+    let da = find_aeo_check(checks, "aeo-direct-answers")
+    assert da is .Some(c) && c.severity == "good"
+
+    let schema = find_aeo_check(checks, "aeo-schema-qa")
+    assert schema is .Some(c) && c.severity == "good"
+}
+
+test "run_page_aeo_checks flags missing lang, headings, schema, and structured elements" {
+    let html = "<html><body><p>Short text.</p></body></html>"
+    let doc = parse_document(html, "")
+    let checks = run_page_aeo_checks(doc)
+
+    let da = find_aeo_check(checks, "aeo-direct-answers")
+    assert da is .Some(c) && c.severity == "warning"
+
+    let schema = find_aeo_check(checks, "aeo-schema-qa")
+    assert schema is .Some(c) && c.severity == "warning"
+
+    let elems = find_aeo_check(checks, "aeo-structured-elements")
+    assert elems is .Some(c) && c.severity == "warning"
+
+    let lang = find_aeo_check(checks, "aeo-html-lang")
+    assert lang is .Some(c) && c.severity == "error"
+
+    let heads = find_aeo_check(checks, "aeo-semantic-headings")
+    assert heads is .Some(c) && c.severity == "error"
+}
+
+test "check_robots_txt parses AI crawlers, precedence, and Sitemap directive" {
+    let open_robots = """
+User-agent: *
+Allow: /
+
+Sitemap: https://example.com/sitemap.xml
+"""
+    let open_checks = check_robots_txt(open_robots)
+    assert find_aeo_check(open_checks, "aeo-robots-gptbot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(open_checks, "aeo-robots-oai-searchbot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(open_checks, "aeo-robots-claudebot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(open_checks, "aeo-robots-perplexitybot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(open_checks, "aeo-robots-google-extended") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(open_checks, "aeo-robots-ccbot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(open_checks, "aeo-robots-sitemap") is .Some(c) && c.severity == "good"
+
+    let mixed_robots = """
+# Block default crawlers except ClaudeBot
+User-agent: *
+Disallow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: GPTBot
+User-agent: CCBot
+Disallow: /
+"""
+    let mixed_checks = check_robots_txt(mixed_robots)
+    assert find_aeo_check(mixed_checks, "aeo-robots-claudebot") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(mixed_checks, "aeo-robots-gptbot") is .Some(c) && c.severity == "warning"
+    assert find_aeo_check(mixed_checks, "aeo-robots-ccbot") is .Some(c) && c.severity == "warning"
+    assert find_aeo_check(mixed_checks, "aeo-robots-perplexitybot") is .Some(c) && c.severity == "warning"
+    assert find_aeo_check(mixed_checks, "aeo-robots-sitemap") is .Some(c) && c.severity == "warning"
+
+    let empty_checks = check_robots_txt("   ")
+    assert find_aeo_check(empty_checks, "aeo-robots-present") is .Some(c) && c.severity == "warning"
+}
+
+test "check_llms_txt validates H1, blockquote summary, and H2 markdown link sections" {
+    let good_llms = """
+# Acme Docs
+
+> Developer documentation and technical guides for Acme Cloud services.
+
+## Key Guides
+- [Quickstart Guide](https://example.com/docs/quickstart): Set up your first project in five minutes
+- [API Reference](https://example.com/docs/api): Complete HTTP endpoint and schema reference
+"""
+    let good_checks = check_llms_txt(good_llms)
+    assert find_aeo_check(good_checks, "aeo-llms-h1") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(good_checks, "aeo-llms-summary") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(good_checks, "aeo-llms-sections") is .Some(c) && c.severity == "good"
+
+    let bad_llms = "Just plain text without headings or links."
+    let bad_checks = check_llms_txt(bad_llms)
+    assert find_aeo_check(bad_checks, "aeo-llms-h1") is .Some(c) && c.severity == "error"
+    assert find_aeo_check(bad_checks, "aeo-llms-summary") is .Some(c) && c.severity == "warning"
+    assert find_aeo_check(bad_checks, "aeo-llms-sections") is .Some(c) && c.severity == "error"
+
+    let empty_checks = check_llms_txt("")
+    assert find_aeo_check(empty_checks, "aeo-llms-present") is .Some(c) && c.severity == "warning"
+}
+
+test "check_sitemap_xml validates urlset, sitemapindex, entry counts, and target URL inclusion" {
+    let urlset = """
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.com/</loc></url>
+  <url><loc>https://example.com/coffee-guide</loc></url>
+</urlset>
+"""
+    let ok_checks = check_sitemap_xml(urlset, "https://example.com/coffee-guide/")
+    assert find_aeo_check(ok_checks, "aeo-sitemap-valid") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(ok_checks, "aeo-sitemap-entries") is .Some(c) && c.severity == "good" && c.detail.contains("2")
+    assert find_aeo_check(ok_checks, "aeo-sitemap-target") is .Some(c) && c.severity == "good"
+
+    let missing_checks = check_sitemap_xml(urlset, "https://example.com/other-page")
+    assert find_aeo_check(missing_checks, "aeo-sitemap-target") is .Some(c) && c.severity == "warning"
+
+    let index_xml = """
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://example.com/sitemap-posts.xml</loc></sitemap>
+</sitemapindex>
+"""
+    let idx_checks = check_sitemap_xml(index_xml, "https://example.com/coffee-guide")
+    assert find_aeo_check(idx_checks, "aeo-sitemap-valid") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(idx_checks, "aeo-sitemap-entries") is .Some(c) && c.severity == "good"
+    assert find_aeo_check(idx_checks, "aeo-sitemap-target") is .Some(c) && c.severity == "warning"
+
+    let broken_checks = check_sitemap_xml("<html>not a sitemap</html>", "")
+    assert find_aeo_check(broken_checks, "aeo-sitemap-valid") is .Some(c) && c.severity == "error"
+}

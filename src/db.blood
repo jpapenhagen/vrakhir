@@ -1,0 +1,528 @@
+namespace vrakhir
+
+@derive(std.Json)
+pub struct RunSummary {
+    pub id: u64,
+    pub recorded_at: str,
+    pub project: str,
+    pub command: str,
+    pub target: str,
+    pub lang: str,
+    pub keyphrases: str,
+    pub word_count: u64,
+    pub seo_score: u64,
+    pub seo_light: str,
+    pub readability_score: u64,
+    pub readability_light: str,
+    pub aeo_score: u64,
+    pub aeo_light: str,
+    pub errors: u64,
+    pub warnings: u64,
+    pub good: u64,
+    pub note: str,
+}
+
+@derive(std.Json)
+pub struct RunDiff {
+    pub target: str,
+    pub from_run_id: u64,
+    pub to_run_id: u64,
+    pub from_recorded_at: str,
+    pub to_recorded_at: str,
+    pub from_note: str,
+    pub to_note: str,
+    pub seo_delta: i64,
+    pub readability_delta: i64,
+    pub aeo_delta: i64,
+    pub errors_delta: i64,
+    pub warnings_delta: i64,
+    pub good_delta: i64,
+    pub fixed_checks: Vec<str>,
+    pub regressed_checks: Vec<str>,
+}
+
+@derive(Copy, std.Json)
+priv struct IdRow {
+    id: u64,
+}
+
+@derive(Copy, std.Json)
+priv struct ChangesRow {
+    n: u64,
+}
+
+@derive(std.Json)
+priv struct CheckRow {
+    check_id: str,
+    severity: str,
+}
+
+priv fn is_ephemeral_exe_path(exe_path: str) -> bool {
+    exe_path.is_empty()
+        || exe_path.starts_with("/tmp/")
+        || exe_path.starts_with("/var/tmp/")
+        || exe_path.contains("/.blood/")
+        || exe_path.contains("/blood-")
+        || exe_path.contains("blood_test")
+        || exe_path.contains("blood-test")
+}
+
+pub fn resolve_db_path(override_path: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let trimmed = override_path.trim()
+    if !trimmed.is_empty() {
+        return trimmed
+    }
+    if std.sys.Env.var("VRAKHIR_DB") is .Some(env_val) {
+        let env_trimmed = env_val.trim()
+        if !env_trimmed.is_empty() {
+            return env_trimmed
+        }
+    }
+    let exe_path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return "./vrakhir.db" }
+    if is_ephemeral_exe_path(exe_path) {
+        return "./vrakhir.db"
+    }
+    let dir = std.path.parent(exe_path) catch { NotFound { .. } => return "./vrakhir.db" }
+    if dir.is_empty() || dir == "." {
+        return "./vrakhir.db"
+    }
+    std.path.join(dir, "vrakhir.db")
+}
+
+priv fn sql_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    out.push_byte(39)
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b == 0 {
+            continue
+        } else if b == 39 {
+            out.push_byte(39)
+            out.push_byte(39)
+        } else if b == 10 {
+            out.push_str("' || char(10) || '")
+        } else if b == 13 {
+            out.push_str("' || char(13) || '")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(39)
+    out.to_str() catch { std.Malformed { .. } => "''" }
+}
+
+priv fn ensure_parent_dir(db_path: str) needs { std.sys.Fs } {
+    if db_path == ":memory:" || db_path.is_empty() {
+        return
+    }
+    let parent_opt: Option<str> = try {
+        .Some(std.path.parent(db_path)?)
+    } catch {
+        NotFound { .. } => .None,
+    }
+    if parent_opt is .Some(dir) {
+        if !dir.is_empty() && dir != "." && dir != "/" {
+            let _ = try {
+                std.sys.Fs.make_dir_all(dir)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        }
+    }
+}
+
+priv fn run_sqlite(db_path: str, sql: str, json_mode: bool) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("sqlite3")
+    std.sys.arg(mut cmd, "-batch")
+    std.sys.arg(mut cmd, "-bail")
+    std.sys.arg(mut cmd, "-cmd")
+    std.sys.arg(mut cmd, ".timeout 5000")
+    if json_mode {
+        std.sys.arg(mut cmd, "-json")
+    }
+    std.sys.arg(mut cmd, db_path)
+
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return .None }
+    let payload = std.bytes.of_str(sql)
+    let write_ok = try {
+        std.sys.PipeChild.write_all(mut child, payload.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !write_ok {
+        std.sys.PipeChild.abort(move child)
+        return .None
+    }
+    let output = std.sys.PipeChild.close(move child) catch { std.sys.IoError { .. } => return .None }
+    if output.status == (std.sys.Exit.Code { code: 0 }) {
+        .Some(output.stdout)
+    } else {
+        .None
+    }
+}
+
+pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Process } {
+    ensure_parent_dir(db_path)
+    let ddl = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at TEXT NOT NULL,
+    project TEXT NOT NULL,
+    command TEXT NOT NULL,
+    target TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    keyphrases TEXT NOT NULL,
+    word_count INTEGER NOT NULL,
+    seo_score INTEGER NOT NULL,
+    seo_light TEXT NOT NULL,
+    readability_score INTEGER NOT NULL,
+    readability_light TEXT NOT NULL,
+    aeo_score INTEGER NOT NULL,
+    aeo_light TEXT NOT NULL,
+    errors INTEGER NOT NULL,
+    warnings INTEGER NOT NULL,
+    good INTEGER NOT NULL,
+    note TEXT NOT NULL,
+    report_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS check_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    check_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    fix TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runs_target_id ON runs (target, id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_project_id ON runs (project, id DESC);
+CREATE INDEX IF NOT EXISTS idx_check_results_run_id ON check_results (run_id);
+"""
+    let _ = run_sqlite(db_path, ddl, false)
+}
+
+pub fn save_run(
+    db_path: str,
+    project: str,
+    command: str,
+    keyphrases: str,
+    note: str,
+    report: AuditReport,
+) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    init_db(db_path)
+    let recorded_at = std.time.format_rfc3339(std.sys.Clock.wall())
+    let report_json = std.json.encode(report)
+
+    let sql = std.bytes.Bytes.with_capacity(report_json.len() + 1024)
+    sql.push_str("BEGIN IMMEDIATE;\n")
+    sql.push_str("CREATE TEMP TABLE _vrakhir_rid (id INTEGER);\n")
+    sql.push_str("INSERT INTO runs (recorded_at, project, command, target, lang, keyphrases, word_count, seo_score, seo_light, readability_score, readability_light, aeo_score, aeo_light, errors, warnings, good, note, report_json) VALUES (")
+    sql.push_str(sql_quote(recorded_at))
+    sql.push_str(", ")
+    sql.push_str(sql_quote(project))
+    sql.push_str(", ")
+    sql.push_str(sql_quote(command))
+    sql.push_str(", ")
+    sql.push_str(sql_quote(report.target))
+    sql.push_str(", ")
+    sql.push_str(sql_quote(report.lang))
+    sql.push_str(", ")
+    sql.push_str(sql_quote(keyphrases))
+    sql.push_str(", ")
+    sql.push_u64(report.word_count)
+    sql.push_str(", ")
+    sql.push_u64(report.score.seo_score)
+    sql.push_str(", ")
+    sql.push_str(sql_quote(report.score.seo_light))
+    sql.push_str(", ")
+    sql.push_u64(report.score.readability_score)
+    sql.push_str(", ")
+    sql.push_str(sql_quote(report.score.readability_light))
+    sql.push_str(", ")
+    sql.push_u64(report.score.aeo_score)
+    sql.push_str(", ")
+    sql.push_str(sql_quote(report.score.aeo_light))
+    sql.push_str(", ")
+    sql.push_u64(report.score.errors)
+    sql.push_str(", ")
+    sql.push_u64(report.score.warnings)
+    sql.push_str(", ")
+    sql.push_u64(report.score.good)
+    sql.push_str(", ")
+    sql.push_str(sql_quote(note))
+    sql.push_str(", ")
+    sql.push_str(sql_quote(report_json))
+    sql.push_str(");\n")
+    sql.push_str("INSERT INTO _vrakhir_rid VALUES (last_insert_rowid());\n")
+
+    let n = report.checks.len()
+    for i in 0..n {
+        let c = report.checks[i]
+        sql.push_str("INSERT INTO check_results (run_id, check_id, category, severity, title, detail, fix) VALUES ((SELECT id FROM _vrakhir_rid), ")
+        sql.push_str(sql_quote(c.id))
+        sql.push_str(", ")
+        sql.push_str(sql_quote(c.category))
+        sql.push_str(", ")
+        sql.push_str(sql_quote(c.severity))
+        sql.push_str(", ")
+        sql.push_str(sql_quote(c.title))
+        sql.push_str(", ")
+        sql.push_str(sql_quote(c.detail))
+        sql.push_str(", ")
+        sql.push_str(sql_quote(c.fix))
+        sql.push_str(");\n")
+    }
+
+    sql.push_str("COMMIT;\n")
+    sql.push_str("SELECT id FROM _vrakhir_rid;\n")
+
+    let query = sql.to_str() catch { std.Malformed { .. } => return 0 }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return 0 }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return 0
+    }
+    let rows = std.json.decode<Vec<IdRow>>(trimmed) catch { std.json.Bad { .. } => return 0 }
+    if rows.is_empty() {
+        0
+    } else {
+        rows[0].id
+    }
+}
+
+priv fn db_exists(db_path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(db_path) catch { std.sys.IoError { .. } => false }
+}
+
+pub fn list_history(
+    db_path: str,
+    target_filter: str,
+    project_filter: str,
+    limit: u64,
+) -> Vec<RunSummary> needs { std.sys.Fs, std.sys.Process } {
+    if !db_exists(db_path) {
+        return []
+    }
+    init_db(db_path)
+    let effective_limit: u64 = if limit == 0 { 20 } else { limit }
+
+    let sql = std.bytes.Bytes.with_capacity(512)
+    sql.push_str("SELECT id, recorded_at, project, command, target, lang, keyphrases, word_count, seo_score, seo_light, readability_score, readability_light, aeo_score, aeo_light, errors, warnings, good, note FROM runs")
+
+    let has_target = !target_filter.trim().is_empty()
+    let has_project = !project_filter.trim().is_empty()
+    if has_target || has_project {
+        sql.push_str(" WHERE ")
+        if has_target {
+            sql.push_str("target = ")
+            sql.push_str(sql_quote(target_filter.trim()))
+        }
+        if has_target && has_project {
+            sql.push_str(" AND ")
+        }
+        if has_project {
+            sql.push_str("project = ")
+            sql.push_str(sql_quote(project_filter.trim()))
+        }
+    }
+    sql.push_str(" ORDER BY id DESC LIMIT ")
+    sql.push_u64(effective_limit)
+    sql.push_str(";\n")
+
+    let query = sql.to_str() catch { std.Malformed { .. } => return [] }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return [] }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    std.json.decode<Vec<RunSummary>>(trimmed) catch { std.json.Bad { .. } => [] }
+}
+
+priv fn fetch_run_by_id(db_path: str, run_id: u64) -> Option<RunSummary> needs { std.sys.Process } {
+    let sql = std.bytes.Bytes.with_capacity(320)
+    sql.push_str("SELECT id, recorded_at, project, command, target, lang, keyphrases, word_count, seo_score, seo_light, readability_score, readability_light, aeo_score, aeo_light, errors, warnings, good, note FROM runs WHERE id = ")
+    sql.push_u64(run_id)
+    sql.push_str(" LIMIT 1;\n")
+    let query = sql.to_str() catch { std.Malformed { .. } => return .None }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return .None }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let rows = std.json.decode<Vec<RunSummary>>(trimmed) catch { std.json.Bad { .. } => return .None }
+    if rows.is_empty() {
+        .None
+    } else {
+        .Some(rows[0].clone())
+    }
+}
+
+priv fn fetch_checks_for_run(db_path: str, run_id: u64) -> Vec<CheckRow> needs { std.sys.Process } {
+    let sql = std.bytes.Bytes.with_capacity(128)
+    sql.push_str("SELECT check_id, severity FROM check_results WHERE run_id = ")
+    sql.push_u64(run_id)
+    sql.push_str(" ORDER BY id ASC;\n")
+    let query = sql.to_str() catch { std.Malformed { .. } => return [] }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return [] }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+    std.json.decode<Vec<CheckRow>>(trimmed) catch { std.json.Bad { .. } => [] }
+}
+
+priv fn severity_rank(severity: str) -> u64 {
+    let lower = to_ascii_lower(severity.trim())
+    if lower == "error" {
+        2
+    } else if lower == "warning" {
+        1
+    } else {
+        0
+    }
+}
+
+priv fn build_severity_map(rows: Vec<CheckRow>) -> Map<str, u64> {
+    let ranks: Map<str, u64> = Map.new()
+    let n = rows.len()
+    for i in 0..n {
+        let row = rows[i]
+        let rank = severity_rank(row.severity)
+        if ranks.lookup(row.check_id) is .Some(prev) {
+            if rank > prev {
+                ranks.insert(row.check_id.clone(), rank)
+            }
+        } else {
+            ranks.insert(row.check_id.clone(), rank)
+        }
+    }
+    ranks
+}
+
+priv fn compute_diff(
+    from_run: RunSummary,
+    to_run: RunSummary,
+    from_checks: Vec<CheckRow>,
+    to_checks: Vec<CheckRow>,
+) -> RunDiff {
+    let from_map = build_severity_map(from_checks)
+    let to_map = build_severity_map(to_checks)
+
+    let seen: Set<str> = Set.new()
+    let fixed: Vec<str> = []
+    let regressed: Vec<str> = []
+
+    let from_keys = from_map.keys_view()
+    for i in 0..from_keys.len() {
+        let cid = from_keys[i]
+        let _ = seen.insert(cid.clone())
+        let r_from = from_map.lookup(cid) ?? 0
+        let r_to = to_map.lookup(cid) ?? 0
+        if r_to < r_from {
+            fixed.push(cid.clone())
+        } else if r_to > r_from {
+            regressed.push(cid.clone())
+        }
+    }
+
+    let to_keys = to_map.keys_view()
+    for i in 0..to_keys.len() {
+        let cid = to_keys[i]
+        if seen.contains(cid) {
+            continue
+        }
+        let r_to = to_map.lookup(cid) ?? 0
+        if r_to > 0 {
+            regressed.push(cid.clone())
+        }
+    }
+
+    fixed.sort()
+    regressed.sort()
+
+    RunDiff {
+        target: to_run.target.clone(),
+        from_run_id: from_run.id,
+        to_run_id: to_run.id,
+        from_recorded_at: from_run.recorded_at.clone(),
+        to_recorded_at: to_run.recorded_at.clone(),
+        from_note: from_run.note.clone(),
+        to_note: to_run.note.clone(),
+        seo_delta: to_run.seo_score.to_i64() - from_run.seo_score.to_i64(),
+        readability_delta: to_run.readability_score.to_i64() - from_run.readability_score.to_i64(),
+        aeo_delta: to_run.aeo_score.to_i64() - from_run.aeo_score.to_i64(),
+        errors_delta: to_run.errors.to_i64() - from_run.errors.to_i64(),
+        warnings_delta: to_run.warnings.to_i64() - from_run.warnings.to_i64(),
+        good_delta: to_run.good.to_i64() - from_run.good.to_i64(),
+        fixed_checks: fixed,
+        regressed_checks: regressed,
+    }
+}
+
+pub fn diff_runs(db_path: str, run_a: u64, run_b: u64) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {
+    if !db_exists(db_path) {
+        return .None
+    }
+    init_db(db_path)
+    let .Some(from_run) = fetch_run_by_id(db_path, run_a) else { return .None }
+    let .Some(to_run) = fetch_run_by_id(db_path, run_b) else { return .None }
+    let from_checks = fetch_checks_for_run(db_path, run_a)
+    let to_checks = fetch_checks_for_run(db_path, run_b)
+    .Some(compute_diff(from_run, to_run, from_checks, to_checks))
+}
+
+pub fn diff_latest_for_target(db_path: str, target: str) -> Option<RunDiff> needs { std.sys.Fs, std.sys.Process } {
+    if !db_exists(db_path) {
+        return .None
+    }
+    init_db(db_path)
+    let runs = list_history(db_path, target, "", 2)
+    if runs.len() < 2 {
+        return .None
+    }
+    let to_run = runs[0].clone()
+    let from_run = runs[1].clone()
+    let from_checks = fetch_checks_for_run(db_path, from_run.id)
+    let to_checks = fetch_checks_for_run(db_path, to_run.id)
+    .Some(compute_diff(from_run, to_run, from_checks, to_checks))
+}
+
+pub fn set_run_note(
+    db_path: str,
+    run_id_or_zero_for_last: u64,
+    note: str,
+) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !db_exists(db_path) {
+        return false
+    }
+    init_db(db_path)
+    let sql = std.bytes.Bytes.with_capacity(note.len() + 192)
+    sql.push_str("UPDATE runs SET note = ")
+    sql.push_str(sql_quote(note))
+    if run_id_or_zero_for_last == 0 {
+        sql.push_str(" WHERE id = (SELECT id FROM runs ORDER BY id DESC LIMIT 1);\n")
+    } else {
+        sql.push_str(" WHERE id = ")
+        sql.push_u64(run_id_or_zero_for_last)
+        sql.push_str(";\n")
+    }
+    sql.push_str("SELECT changes() AS n;\n")
+
+    let query = sql.to_str() catch { std.Malformed { .. } => return false }
+    let .Some(out) = run_sqlite(db_path, query, true) else { return false }
+    let trimmed = out.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let rows = std.json.decode<Vec<ChangesRow>>(trimmed) catch { std.json.Bad { .. } => return false }
+    if rows.is_empty() {
+        false
+    } else {
+        rows[0].n > 0
+    }
+}

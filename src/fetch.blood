@@ -1,0 +1,201 @@
+namespace vrakhir
+
+pub struct FetchError {
+    pub message: str,
+}
+
+pub fn is_http_url(target: str) -> bool {
+    let lower = to_ascii_lower(target.trim())
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+pub fn origin_of_url(url: str) -> str {
+    let trimmed = url.trim()
+    let lower = to_ascii_lower(trimmed)
+    let scheme_end: u64 = 0
+    if lower.starts_with("https://") {
+        scheme_end = 8
+    } else if lower.starts_with("http://") {
+        scheme_end = 7
+    } else {
+        return ""
+    }
+    let n = trimmed.len()
+    let end = scheme_end
+    while end < n {
+        let b = trimmed.byte(end)
+        if b == 47 || b == 63 || b == 35 {
+            break
+        }
+        end += 1
+    }
+    if end <= scheme_end {
+        return ""
+    }
+    trimmed[0..end].clone()
+}
+
+pub fn resolve_site_resource_url(base_url: str, resource_path: str) -> str {
+    let origin = origin_of_url(base_url)
+    if origin.is_empty() {
+        return ""
+    }
+    if resource_path.starts_with("/") {
+        "$origin$resource_path"
+    } else {
+        "$origin/$resource_path"
+    }
+}
+
+pub fn fetch_url(url: str) -> str needs { std.sys.Process } fails { FetchError } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-fsSL")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "15")
+    std.sys.arg(mut cmd, "--max-filesize")
+    std.sys.arg(mut cmd, "5242880")
+    std.sys.arg(mut cmd, url)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail FetchError { message: "failed to run curl for $url" },
+        std.sys.Nonzero { .. } => fail FetchError { message: "curl failed fetching $url" },
+    }
+    out.stdout
+}
+
+pub fn fetch_site_resource(base_url: str, resource_path: str) -> Option<str> needs { std.sys.Process } {
+    let url = resolve_site_resource_url(base_url, resource_path)
+    if url.is_empty() {
+        return .None
+    }
+    let text = fetch_url(url) catch {
+        FetchError { .. } => return .None,
+    }
+    .Some(text)
+}
+
+pub fn load_html(target: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { FetchError } {
+    if target == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(5242880) catch {
+            std.sys.IoError { .. } => fail FetchError { message: "failed to read HTML from stdin" },
+        }
+        let text = bytes.to_str() catch {
+            std.Malformed { .. } => fail FetchError { message: "stdin is not valid UTF-8" },
+        }
+        return text
+    }
+    if is_http_url(target) {
+        return fetch_url(target)?
+    }
+    let text = std.sys.Fs.read_text(target) catch {
+        std.sys.IoError { .. } => fail FetchError { message: "failed to read file: $target" },
+        std.Malformed { .. } => fail FetchError { message: "file is not valid UTF-8: $target" },
+    }
+    text
+}
+
+pub fn read_optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let ok = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if !ok {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+pub fn extract_sitemap_urls(xml: str, max_urls: u64) -> Vec<str> {
+    let urls: Vec<str> = []
+    if max_urls == 0 {
+        return urls
+    }
+    let lower = to_ascii_lower(xml)
+    let pos: u64 = 0
+    let n = lower.len()
+    while pos < n && urls.len() < max_urls {
+        let open_idx = lower.find_from("<loc", pos) catch {
+            NotFound => break,
+        }
+        let gt_idx = lower.find_from(">", open_idx) catch {
+            NotFound => break,
+        }
+        let content_start = gt_idx + 1
+        let close_idx = lower.find_from("</loc>", content_start) catch {
+            NotFound => break,
+        }
+        let raw = xml[content_start..close_idx].trim()
+        let decoded = decode_html_entities(raw)
+        if !decoded.is_empty() && !urls.contains(decoded) {
+            urls.push(move decoded)
+        }
+        pos = close_idx + 6
+    }
+    urls
+}
+
+priv fn is_html_filename(name: str) -> bool {
+    let lower = to_ascii_lower(name)
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+priv fn walk_html_dir(
+    dir: str,
+    max_files: u64,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { FetchError } {
+    if out.len() >= max_files {
+        return
+    }
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => fail FetchError { message: "failed to list directory: $dir" },
+    }
+    let file_names: Vec<str> = []
+    let subdirs: Vec<str> = []
+    let n = entries.len()
+    for i in 0..n {
+        let entry = entries[i]
+        if entry.name.starts_with(".") {
+            continue
+        }
+        let child = std.path.join_in(std.path.host_flavor(), dir, entry.name)
+        match entry.kind {
+            std.sys.FileKind.File => {
+                if is_html_filename(entry.name) {
+                    file_names.push(move child)
+                }
+            },
+            std.sys.FileKind.Dir => {
+                subdirs.push(move child)
+            },
+            _ => {},
+        }
+    }
+    file_names.sort()
+    subdirs.sort()
+    let fn_len = file_names.len()
+    for i in 0..fn_len {
+        if out.len() >= max_files {
+            return
+        }
+        out.push(file_names[i].clone())
+    }
+    let sd_len = subdirs.len()
+    for i in 0..sd_len {
+        if out.len() >= max_files {
+            return
+        }
+        walk_html_dir(subdirs[i], max_files, mut out)?
+    }
+}
+
+pub fn collect_html_files(dir: str, max_files: u64) -> Vec<str> needs { std.sys.Fs } fails { FetchError } {
+    let files: Vec<str> = []
+    if max_files == 0 {
+        return files
+    }
+    walk_html_dir(dir, max_files, mut files)?
+    files
+}

@@ -1,0 +1,6 @@
+.blood/
+/vrakhir
+vrakhir.db
+vrakhir.db-wal
+vrakhir.db-shm
+*.tmp

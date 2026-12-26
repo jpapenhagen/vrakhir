@@ -1,0 +1,347 @@
+namespace vrakhir
+
+@derive(std.Json)
+pub struct AuditJsonOutput {
+    pub run_id: u64,
+    pub target: str,
+    pub lang: str,
+    pub word_count: u64,
+    pub score: PageScore,
+    pub checks: Vec<CheckResult>,
+    pub diff: Option<RunDiff>,
+}
+
+priv fn upper_light(light: str) -> str {
+    let lower = to_ascii_lower(light)
+    if lower == "green" {
+        "GREEN"
+    } else if lower == "orange" {
+        "ORANGE"
+    } else {
+        "RED"
+    }
+}
+
+priv fn severity_tag(sev: str) -> str {
+    let lower = to_ascii_lower(sev)
+    if lower == "error" {
+        "ERROR"
+    } else if lower == "warning" {
+        "WARN"
+    } else {
+        "GOOD"
+    }
+}
+
+priv fn md_escape(s: str) -> str {
+    s.replace("|", "\\|").replace("\n", " ")
+}
+
+priv fn fmt_delta(d: i64) -> str {
+    if d > 0 {
+        "+$d"
+    } else {
+        "$d"
+    }
+}
+
+priv fn push_compact_diff(mut out: str, d: RunDiff) {
+    out.push("delta (run #${d.from_run_id} -> #${d.to_run_id}): SEO ${fmt_delta(d.seo_delta)}, READ ${fmt_delta(d.readability_delta)}, AEO ${fmt_delta(d.aeo_delta)} | errors ${fmt_delta(d.errors_delta)}, warnings ${fmt_delta(d.warnings_delta)}, good ${fmt_delta(d.good_delta)}\n")
+    if !d.fixed_checks.is_empty() {
+        out.push("  fixed: ${std.text.join(d.fixed_checks, ", ")}\n")
+    }
+    if !d.regressed_checks.is_empty() {
+        out.push("  regressed: ${std.text.join(d.regressed_checks, ", ")}\n")
+    }
+    if !d.from_note.is_empty() || !d.to_note.is_empty() {
+        out.push("  notes: \"${d.from_note}\" -> \"${d.to_note}\"\n")
+    }
+}
+
+priv fn push_markdown_diff(mut out: str, d: RunDiff) {
+    out.push("## Impact vs Previous Run (#${d.from_run_id} -> #${d.to_run_id})\n\n")
+    out.push("| Metric | Delta |\n")
+    out.push("| --- | ---: |\n")
+    out.push("| SEO | ${fmt_delta(d.seo_delta)} |\n")
+    out.push("| Readability | ${fmt_delta(d.readability_delta)} |\n")
+    out.push("| AEO | ${fmt_delta(d.aeo_delta)} |\n")
+    out.push("| Errors | ${fmt_delta(d.errors_delta)} |\n")
+    out.push("| Warnings | ${fmt_delta(d.warnings_delta)} |\n")
+    out.push("| Good | ${fmt_delta(d.good_delta)} |\n\n")
+    if !d.fixed_checks.is_empty() {
+        out.push("- **Fixed checks:** `${std.text.join(d.fixed_checks, "`, `")}`\n")
+    }
+    if !d.regressed_checks.is_empty() {
+        out.push("- **Regressed checks:** `${std.text.join(d.regressed_checks, "`, `")}`\n")
+    }
+    if !d.from_note.is_empty() || !d.to_note.is_empty() {
+        out.push("- **Previous note:** ${md_escape(d.from_note)}\n")
+        out.push("- **Current note:** ${md_escape(d.to_note)}\n")
+    }
+    out.push("\n")
+}
+
+pub fn format_report_compact(report: AuditReport, verbose: bool) -> str {
+    format_report_compact_with_diff(report, verbose, 0, .None)
+}
+
+pub fn format_report_compact_with_diff(
+    report: AuditReport,
+    verbose: bool,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    let out = ""
+    let seo_l = upper_light(report.score.seo_light)
+    let read_l = upper_light(report.score.readability_light)
+    let aeo_l = upper_light(report.score.aeo_light)
+
+    if run_id > 0 {
+        out.push("vrakhir | run:#$run_id | ${report.target} | lang:${report.lang} | words:${report.word_count}\n")
+    } else {
+        out.push("vrakhir | ${report.target} | lang:${report.lang} | words:${report.word_count}\n")
+    }
+    out.push("SEO ${report.score.seo_score}/100 [$seo_l] | READ ${report.score.readability_score}/100 [$read_l] | AEO ${report.score.aeo_score}/100 [$aeo_l]\n")
+    out.push("checks: ${report.score.errors} errors, ${report.score.warnings} warnings, ${report.score.good} good\n")
+
+    if diff is .Some(d) {
+        push_compact_diff(mut out, d)
+    }
+
+    let shown: u64 = 0
+    let n = report.checks.len()
+    for i in 0..n {
+        let c = report.checks[i]
+        let is_good = c.severity == "good"
+        if is_good && !verbose {
+            continue
+        }
+        let tag = severity_tag(c.severity)
+        out.push("[$tag] ${c.id} (${c.category}): ${c.title}")
+        if !c.detail.is_empty() {
+            out.push(" - ${c.detail}")
+        }
+        out.push("\n")
+        if !is_good && !c.fix.is_empty() {
+            out.push("  fix: ${c.fix}\n")
+        }
+        shown += 1
+    }
+
+    if shown == 0 {
+        out.push("All checks passed.\n")
+    }
+
+    out
+}
+
+pub fn format_report_json(report: AuditReport) -> str {
+    let raw = std.json.encode(report)
+    let pretty = std.json.format_pretty(raw) catch {
+        std.json.Bad { .. } => raw,
+    }
+    "$pretty\n"
+}
+
+pub fn format_report_json_with_diff(
+    report: AuditReport,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    if run_id == 0 && diff.is_none() {
+        return format_report_json(report)
+    }
+    let payload = AuditJsonOutput {
+        run_id: run_id,
+        target: report.target.clone(),
+        lang: report.lang.clone(),
+        word_count: report.word_count,
+        score: report.score.clone(),
+        checks: report.checks.clone(),
+        diff: diff.clone(),
+    }
+    let raw = std.json.encode(payload)
+    let pretty = std.json.format_pretty(raw) catch {
+        std.json.Bad { .. } => raw,
+    }
+    "$pretty\n"
+}
+
+pub fn format_report_markdown(report: AuditReport, verbose: bool) -> str {
+    format_report_markdown_with_diff(report, verbose, 0, .None)
+}
+
+pub fn format_report_markdown_with_diff(
+    report: AuditReport,
+    verbose: bool,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    let out = ""
+    let seo_l = upper_light(report.score.seo_light)
+    let read_l = upper_light(report.score.readability_light)
+    let aeo_l = upper_light(report.score.aeo_light)
+
+    out.push("# vrakhir SEO & AEO Report\n\n")
+    if run_id > 0 {
+        out.push("- **Run ID:** #$run_id\n")
+    }
+    out.push("- **Target:** `${report.target}`\n")
+    out.push("- **Language:** `${report.lang}`\n")
+    out.push("- **Words:** ${report.word_count}\n\n")
+
+    out.push("| Area | Score | Status |\n")
+    out.push("| --- | ---: | --- |\n")
+    out.push("| SEO | ${report.score.seo_score}/100 | $seo_l |\n")
+    out.push("| Readability | ${report.score.readability_score}/100 | $read_l |\n")
+    out.push("| AEO | ${report.score.aeo_score}/100 | $aeo_l |\n\n")
+
+    out.push("**Summary:** ${report.score.errors} errors, ${report.score.warnings} warnings, ${report.score.good} good\n\n")
+
+    if diff is .Some(d) {
+        push_markdown_diff(mut out, d)
+    }
+
+    let has_issues = false
+    let n = report.checks.len()
+    for i in 0..n {
+        if report.checks[i].severity != "good" {
+            has_issues = true
+            break
+        }
+    }
+
+    if has_issues {
+        out.push("## Issues & Fixes\n\n")
+        out.push("| Severity | Check | Category | Detail | Fix |\n")
+        out.push("| --- | --- | --- | --- | --- |\n")
+        for i in 0..n {
+            let c = report.checks[i]
+            if c.severity == "good" {
+                continue
+            }
+            let tag = severity_tag(c.severity)
+            let detail = if c.detail.is_empty() { md_escape(c.title) } else { "${md_escape(c.title)}: ${md_escape(c.detail)}" }
+            let fix = md_escape(c.fix)
+            out.push("| $tag | `${c.id}` | ${c.category} | $detail | $fix |\n")
+        }
+        out.push("\n")
+    } else {
+        out.push("## Issues & Fixes\n\nNo errors or warnings found.\n\n")
+    }
+
+    if verbose {
+        out.push("## Passing Checks\n\n")
+        let passed: u64 = 0
+        for i in 0..n {
+            let c = report.checks[i]
+            if c.severity != "good" {
+                continue
+            }
+            out.push("- **${c.id}** (${c.category}): ${c.title}")
+            if !c.detail.is_empty() {
+                out.push(" - ${c.detail}")
+            }
+            out.push("\n")
+            passed += 1
+        }
+        if passed == 0 {
+            out.push("- None\n")
+        }
+        out.push("\n")
+    }
+
+    out
+}
+
+pub fn format_report(report: AuditReport, fmt: str, verbose: bool) -> str {
+    let lower = to_ascii_lower(fmt.trim())
+    if lower == "json" {
+        format_report_json(report)
+    } else if lower == "markdown" || lower == "md" {
+        format_report_markdown(report, verbose)
+    } else {
+        format_report_compact(report, verbose)
+    }
+}
+
+pub fn format_report_with_diff(
+    report: AuditReport,
+    fmt: str,
+    verbose: bool,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    if run_id == 0 && diff.is_none() {
+        return format_report(report, fmt, verbose)
+    }
+    let lower = to_ascii_lower(fmt.trim())
+    if lower == "json" {
+        format_report_json_with_diff(report, run_id, diff)
+    } else if lower == "markdown" || lower == "md" {
+        format_report_markdown_with_diff(report, verbose, run_id, diff)
+    } else {
+        format_report_compact_with_diff(report, verbose, run_id, diff)
+    }
+}
+
+pub fn format_history(runs: Vec<RunSummary>, fmt: str) -> str {
+    let lower = to_ascii_lower(fmt.trim())
+    if lower == "json" {
+        let raw = std.json.encode(runs)
+        let pretty = std.json.format_pretty(raw) catch {
+            std.json.Bad { .. } => raw,
+        }
+        return "$pretty\n"
+    }
+    let out = ""
+    let n = runs.len()
+    if lower == "markdown" || lower == "md" {
+        out.push("# vrakhir Audit History\n\n")
+        if n == 0 {
+            out.push("No runs recorded.\n")
+            return out
+        }
+        out.push("| ID | Time | Project | Cmd | Target | SEO | READ | AEO | E/W/G | Note |\n")
+        out.push("| ---: | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |\n")
+        for i in 0..n {
+            let r = runs[i]
+            out.push("| #${r.id} | ${r.recorded_at} | ${md_escape(r.project)} | ${r.command} | `${md_escape(r.target)}` | ${r.seo_score} | ${r.readability_score} | ${r.aeo_score} | ${r.errors}/${r.warnings}/${r.good} | ${md_escape(r.note)} |\n")
+        }
+        return out
+    }
+    if n == 0 {
+        return "No runs recorded.\n"
+    }
+    for i in 0..n {
+        let r = runs[i]
+        out.push("#${r.id} | ${r.recorded_at} | ${r.project} | ${r.command} | ${r.target} | SEO:${r.seo_score} READ:${r.readability_score} AEO:${r.aeo_score} (${r.errors}E/${r.warnings}W/${r.good}G)")
+        if !r.note.is_empty() {
+            out.push(" | note: ${r.note}")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn format_diff(diff: RunDiff, fmt: str) -> str {
+    let lower = to_ascii_lower(fmt.trim())
+    if lower == "json" {
+        let raw = std.json.encode(diff)
+        let pretty = std.json.format_pretty(raw) catch {
+            std.json.Bad { .. } => raw,
+        }
+        return "$pretty\n"
+    }
+    let out = ""
+    if lower == "markdown" || lower == "md" {
+        out.push("# vrakhir Diff: `${diff.target}`\n\n")
+        out.push("- **From:** #${diff.from_run_id} (${diff.from_recorded_at})\n")
+        out.push("- **To:** #${diff.to_run_id} (${diff.to_recorded_at})\n\n")
+        push_markdown_diff(mut out, diff)
+        return out
+    }
+    out.push("vrakhir diff | ${diff.target} | #${diff.from_run_id} (${diff.from_recorded_at}) -> #${diff.to_run_id} (${diff.to_recorded_at})\n")
+    push_compact_diff(mut out, diff)
+    out
+}

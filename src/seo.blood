@@ -1,0 +1,1869 @@
+namespace vrakhir
+
+// ============================================================================
+// Text & Unicode Helpers
+// ============================================================================
+
+priv fn char_count(s: str) -> u64 {
+    let count: u64 = 0
+    for _c in s.chars() {
+        count += 1
+    }
+    count
+}
+
+priv fn approx_title_pixel_width(title: str) -> u64 {
+    let px: u64 = 0
+    for c in title.chars() {
+        if c == 32 {
+            // space
+            px += 4
+        } else if c == 105 || c == 108 || c == 73 || c == 106 || c == 116 || c == 102 || c == 114
+            || c == 46 || c == 44 || c == 58 || c == 59 || c == 39 || c == 33 || c == 124 || c == 49
+        {
+            // narrow: i l I j t f r . , : ; ' ! | 1
+            px += 5
+        } else if c == 87 || c == 77 || c == 109 || c == 119 || c == 64 || c == 37 {
+            // wide: W M m w @ %
+            px += 14
+        } else if c >= 65 && c <= 90 {
+            // uppercase ASCII
+            px += 11
+        } else if c >= 48 && c <= 57 {
+            // digits
+            px += 9
+        } else {
+            // lowercase ASCII and other glyphs
+            px += 8
+        }
+    }
+    px
+}
+
+priv fn fold_codepoint_to_ascii_lower(cp: u32) -> u32 {
+    if cp >= 65 && cp <= 90 {
+        cp + 32
+    } else if cp == 193 || cp == 225 || cp == 192 || cp == 224 || cp == 196 || cp == 228 || cp == 194 || cp == 226 {
+        // Á á À à Ä ä Â â
+        97
+    } else if cp == 201 || cp == 233 || cp == 200 || cp == 232 || cp == 203 || cp == 235 || cp == 202 || cp == 234 {
+        // É é È è Ë ë Ê ê
+        101
+    } else if cp == 205 || cp == 237 || cp == 204 || cp == 236 || cp == 207 || cp == 239 || cp == 206 || cp == 238 {
+        // Í í Ì ì Ï ï Î î
+        105
+    } else if cp == 211 || cp == 243 || cp == 210 || cp == 242 || cp == 214 || cp == 246 || cp == 212 || cp == 244 {
+        // Ó ó Ò ò Ö ö Ô ô
+        111
+    } else if cp == 218 || cp == 250 || cp == 217 || cp == 249 || cp == 220 || cp == 252 || cp == 219 || cp == 251 {
+        // Ú ú Ù ù Ü ü Û û
+        117
+    } else if cp == 209 || cp == 241 {
+        // Ñ ñ
+        110
+    } else {
+        cp
+    }
+}
+
+priv fn push_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    let v = cp.to_u64()
+    if v < 128 {
+        out.push_byte(v.to_u8())
+    } else if v < 2048 {
+        out.push_byte((192 + (v / 64)).to_u8())
+        out.push_byte((128 + (v % 64)).to_u8())
+    } else if v < 65536 {
+        out.push_byte((224 + (v / 4096)).to_u8())
+        out.push_byte((128 + ((v / 64) % 64)).to_u8())
+        out.push_byte((128 + (v % 64)).to_u8())
+    } else {
+        out.push_byte((240 + (v / 262144)).to_u8())
+        out.push_byte((128 + ((v / 4096) % 64)).to_u8())
+        out.push_byte((128 + ((v / 64) % 64)).to_u8())
+        out.push_byte((128 + (v % 64)).to_u8())
+    }
+}
+
+priv fn normalize_for_match(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_space = true
+    for c in s.chars() {
+        let fc = fold_codepoint_to_ascii_lower(c)
+        let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
+        if is_word {
+            push_codepoint(mut out, fc)
+            prev_space = false
+        } else if !prev_space {
+            out.push_byte(32)
+            prev_space = true
+        }
+    }
+    let res = out.to_str() catch { std.Malformed { .. } => to_ascii_lower(s) }
+    res.trim()
+}
+
+priv fn is_word_boundary_byte(b: u8) -> bool {
+    !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b >= 128)
+}
+
+priv fn count_phrase_occurrences(haystack_norm: str, needle_norm: str) -> u64 {
+    if needle_norm.is_empty() || haystack_norm.is_empty() {
+        return 0
+    }
+    let hlen = haystack_norm.len()
+    let nlen = needle_norm.len()
+    if nlen > hlen {
+        return 0
+    }
+    let count: u64 = 0
+    let pos: u64 = 0
+    while pos + nlen <= hlen {
+        let found = haystack_norm.find_from(needle_norm, pos) catch { NotFound { .. } => hlen }
+        if found >= hlen {
+            break
+        }
+        let left_ok = found == 0 || is_word_boundary_byte(haystack_norm.byte(found - 1))
+        let right_idx = found + nlen
+        let right_ok = right_idx == hlen || is_word_boundary_byte(haystack_norm.byte(right_idx))
+        if left_ok && right_ok {
+            count += 1
+            pos = right_idx
+        } else {
+            pos = found + 1
+        }
+    }
+    count
+}
+
+priv fn contains_phrase(text: str, phrase: str) -> bool {
+    let h = normalize_for_match(text)
+    let n = normalize_for_match(phrase)
+    count_phrase_occurrences(h, n) > 0
+}
+
+priv fn contains_any_term(text: str, terms: Vec<str>) -> bool {
+    let h = normalize_for_match(text)
+    for t in terms {
+        let n = normalize_for_match(t)
+        if !n.is_empty() && count_phrase_occurrences(h, n) > 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn collect_keyphrases(opts: AuditOptions) -> Vec<str> {
+    let out: Vec<str> = []
+    for kp in opts.keyphrases {
+        let trimmed = kp.trim()
+        if !trimmed.is_empty() && out.len() < 5 {
+            out.push(move trimmed)
+        }
+    }
+    out
+}
+
+priv fn collect_synonyms(opts: AuditOptions) -> Vec<str> {
+    let out: Vec<str> = []
+    for syn in opts.synonyms {
+        let trimmed = syn.trim()
+        if !trimmed.is_empty() {
+            out.push(move trimmed)
+        }
+    }
+    out
+}
+
+priv fn build_primary_and_synonyms(primary: str, synonyms: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [primary.clone()]
+    for s in synonyms {
+        out.push(s.clone())
+    }
+    out
+}
+
+priv fn build_all_terms(keyphrases: Vec<str>, synonyms: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keyphrases {
+        out.push(k.clone())
+    }
+    for s in synonyms {
+        out.push(s.clone())
+    }
+    out
+}
+
+// ============================================================================
+// URL & Slug Helpers
+// ============================================================================
+
+priv fn extract_url_path(url: str) -> str {
+    let trimmed = url.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let s = trimmed
+    let lower = to_ascii_lower(s)
+    if lower.starts_with("https://") {
+        s = s[8..s.len()].clone()
+        let slash = s.find("/") catch { NotFound { .. } => s.len() }
+        if slash < s.len() {
+            s = s[slash..s.len()].clone()
+        } else {
+            return "/"
+        }
+    } else if lower.starts_with("http://") {
+        s = s[7..s.len()].clone()
+        let slash = s.find("/") catch { NotFound { .. } => s.len() }
+        if slash < s.len() {
+            s = s[slash..s.len()].clone()
+        } else {
+            return "/"
+        }
+    }
+    let q = s.find("?") catch { NotFound { .. } => s.len() }
+    s = s[0..q].clone()
+    let hash = s.find("#") catch { NotFound { .. } => s.len() }
+    s = s[0..hash].clone()
+    if s.is_empty() {
+        "/"
+    } else {
+        s
+    }
+}
+
+priv fn extract_slug(url: str) -> str {
+    let path = extract_url_path(url)
+    let trimmed = path.trim()
+    if trimmed.is_empty() || trimmed == "/" {
+        return ""
+    }
+    let end = trimmed.len()
+    while end > 1 && trimmed.byte(end - 1) == 47 {
+        end -= 1
+    }
+    let clean = trimmed[0..end].clone()
+    let parts = clean.split("/")
+    if parts.is_empty() {
+        return ""
+    }
+    let last = parts[parts.len() - 1].clone()
+    if last.ends_with(".html") {
+        last[0..(last.len() - 5)].clone()
+    } else if last.ends_with(".htm") {
+        last[0..(last.len() - 4)].clone()
+    } else {
+        last
+    }
+}
+
+priv fn is_clean_slug(slug: str) -> bool {
+    let n = slug.len()
+    for i in 0..n {
+        let b = slug.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_http_url(url: str) -> bool {
+    let trimmed = url.trim()
+    let lower = to_ascii_lower(trimmed)
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return false
+    }
+    let host = extract_host(trimmed)
+    !host.is_empty() && host.contains(".")
+}
+
+// ============================================================================
+// Title, Meta Description & URL Checks
+// ============================================================================
+
+priv fn check_title(doc: HtmlDocument, keyphrases: Vec<str>, synonyms: Vec<str>, mut out: Vec<CheckResult>) {
+    let title = doc.title.trim()
+    if title.is_empty() {
+        out.push(make_check(
+            "seo-title-present",
+            Category.Technical,
+            Severity.Error,
+            "Missing <title> tag",
+            "The document has no <title> element or it is empty.",
+            "Add a descriptive <title> tag between 30 and 60 characters containing your primary keyphrase.",
+        ))
+        return
+    }
+
+    let clen = char_count(title)
+    if clen < 30 {
+        out.push(make_check(
+            "seo-title-length",
+            Category.Technical,
+            Severity.Warning,
+            "Title is too short",
+            "Title has $clen characters (recommended: 30-60).",
+            "Expand the <title> to 30-60 characters so it fully describes the page in search results.",
+        ))
+    } else if clen > 60 {
+        out.push(make_check(
+            "seo-title-length",
+            Category.Technical,
+            Severity.Warning,
+            "Title is too long",
+            "Title has $clen characters (recommended: 30-60).",
+            "Shorten the <title> to 60 characters or fewer to prevent truncation in SERPs.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-title-length",
+            Category.Technical,
+            Severity.Good,
+            "Title length is optimal",
+            "Title has $clen characters (within 30-60).",
+            "",
+        ))
+    }
+
+    let px = approx_title_pixel_width(title)
+    if px > 600 {
+        out.push(make_check(
+            "seo-title-pixel-width",
+            Category.Technical,
+            Severity.Warning,
+            "Title exceeds SERP pixel width",
+            "Estimated title width is ${px}px (recommended: <= 600px).",
+            "Shorten the title or replace wide characters so it renders within 600px on Google.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-title-pixel-width",
+            Category.Technical,
+            Severity.Good,
+            "Title pixel width fits SERP",
+            "Estimated title width is ${px}px (<= 600px).",
+            "",
+        ))
+    }
+
+    if !keyphrases.is_empty() {
+        let primary = keyphrases[0].clone()
+        let primary_norm = normalize_for_match(primary)
+        let title_norm = normalize_for_match(title)
+        let pos = title_norm.find(primary_norm) catch { NotFound { .. } => title_norm.len() }
+        if pos < title_norm.len() {
+            let half = title_norm.len() / 2
+            if pos <= half {
+                out.push(make_check(
+                    "seo-title-keyphrase",
+                    Category.Content,
+                    Severity.Good,
+                    "Primary keyphrase near start of title",
+                    "Primary keyphrase '$primary' appears near the beginning of <title>.",
+                    "",
+                ))
+            } else {
+                out.push(make_check(
+                    "seo-title-keyphrase",
+                    Category.Content,
+                    Severity.Warning,
+                    "Primary keyphrase appears late in title",
+                    "Primary keyphrase '$primary' is in <title> but past the first half.",
+                    "Move '$primary' closer to the start of the <title> tag for stronger relevance.",
+                ))
+            }
+        } else if contains_any_term(title, synonyms) {
+            out.push(make_check(
+                "seo-title-keyphrase",
+                Category.Content,
+                Severity.Good,
+                "Keyphrase synonym found in title",
+                "A synonym of '$primary' appears in <title>.",
+                "",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-title-keyphrase",
+                Category.Content,
+                Severity.Warning,
+                "Primary keyphrase missing from title",
+                "Neither '$primary' nor its synonyms appear in <title>.",
+                "Include '$primary' near the beginning of the <title> tag.",
+            ))
+        }
+    }
+}
+
+priv fn check_meta_description(doc: HtmlDocument, keyphrases: Vec<str>, synonyms: Vec<str>, mut out: Vec<CheckResult>) {
+    let desc = doc.meta_description.trim()
+    if desc.is_empty() {
+        out.push(make_check(
+            "seo-meta-description",
+            Category.Technical,
+            Severity.Error,
+            "Missing meta description",
+            "No <meta name=\"description\"> tag was found.",
+            "Add a compelling meta description between 120 and 160 characters.",
+        ))
+        return
+    }
+
+    let clen = char_count(desc)
+    if clen < 120 {
+        out.push(make_check(
+            "seo-meta-description",
+            Category.Technical,
+            Severity.Warning,
+            "Meta description is too short",
+            "Meta description has $clen characters (recommended: 120-160).",
+            "Expand the meta description to 120-160 characters to improve click-through rate.",
+        ))
+    } else if clen > 160 {
+        out.push(make_check(
+            "seo-meta-description",
+            Category.Technical,
+            Severity.Warning,
+            "Meta description is too long",
+            "Meta description has $clen characters (recommended: 120-160).",
+            "Trim the meta description to 160 characters or fewer so it is not truncated.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-meta-description",
+            Category.Technical,
+            Severity.Good,
+            "Meta description length is optimal",
+            "Meta description has $clen characters (within 120-160).",
+            "",
+        ))
+    }
+
+    if !keyphrases.is_empty() {
+        let primary = keyphrases[0].clone()
+        let terms = build_primary_and_synonyms(primary, synonyms)
+        if contains_any_term(desc, terms) {
+            out.push(make_check(
+                "seo-meta-description-keyphrase",
+                Category.Content,
+                Severity.Good,
+                "Keyphrase found in meta description",
+                "Meta description includes the primary keyphrase or a synonym.",
+                "",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-meta-description-keyphrase",
+                Category.Content,
+                Severity.Warning,
+                "Keyphrase missing from meta description",
+                "Primary keyphrase '$primary' (or synonym) does not appear in the meta description.",
+                "Include '$primary' naturally in the meta description.",
+            ))
+        }
+    }
+}
+
+priv fn check_url_slug(opts: AuditOptions, keyphrases: Vec<str>, synonyms: Vec<str>, mut out: Vec<CheckResult>) {
+    let url = opts.url.trim()
+    if url.is_empty() {
+        return
+    }
+    let slug = extract_slug(url)
+    let has_query = url.contains("?")
+    if slug.is_empty() {
+        if has_query {
+            out.push(make_check(
+                "seo-url-slug",
+                Category.Technical,
+                Severity.Warning,
+                "URL contains query parameters",
+                "URL '$url' uses query parameters at the root path.",
+                "Use clean, static path URLs for canonical indexable pages.",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-url-slug",
+                Category.Technical,
+                Severity.Good,
+                "Root URL is clean",
+                "URL '$url' is a clean root URL.",
+                "",
+            ))
+        }
+        return
+    }
+
+    let slen = char_count(slug)
+    let clean = is_clean_slug(slug) && !has_query
+    if !clean {
+        out.push(make_check(
+            "seo-url-slug",
+            Category.Technical,
+            Severity.Warning,
+            "URL slug is not clean",
+            "Slug '$slug' contains uppercase letters, underscores, special characters, or query parameters.",
+            "Use lowercase alphanumeric words separated by hyphens (e.g. 'my-page-slug') without query parameters.",
+        ))
+    } else if slen > 75 {
+        out.push(make_check(
+            "seo-url-slug",
+            Category.Technical,
+            Severity.Warning,
+            "URL slug is too long",
+            "Slug '$slug' has $slen characters (recommended: <= 75).",
+            "Shorten the URL slug to concise keywords under 75 characters.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-url-slug",
+            Category.Technical,
+            Severity.Good,
+            "URL slug is clean and concise",
+            "Slug '$slug' is lowercase, hyphenated, and $slen characters long.",
+            "",
+        ))
+    }
+
+    if !keyphrases.is_empty() {
+        let primary = keyphrases[0].clone()
+        let slug_words = slug.replace("-", " ").replace("_", " ")
+        let terms = build_primary_and_synonyms(primary, synonyms)
+        let matched = contains_any_term(slug_words, terms)
+        if !matched {
+            // Also check if all significant words of primary keyphrase appear in slug
+            let norm_p = normalize_for_match(primary)
+            let p_words = norm_p.split(" ")
+            let norm_s = normalize_for_match(slug_words)
+            let all_found = !p_words.is_empty()
+            for w in p_words {
+                if w.len() >= 3 && !norm_s.contains(w) {
+                    all_found = false
+                    break
+                }
+            }
+            matched = all_found
+        }
+        if matched {
+            out.push(make_check(
+                "seo-url-keyphrase",
+                Category.Content,
+                Severity.Good,
+                "Keyphrase appears in URL slug",
+                "URL slug '$slug' reflects the primary keyphrase.",
+                "",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-url-keyphrase",
+                Category.Content,
+                Severity.Warning,
+                "Keyphrase missing from URL slug",
+                "URL slug '$slug' does not contain primary keyphrase '$primary'.",
+                "Include the primary keyphrase words in the URL slug.",
+            ))
+        }
+    }
+}
+
+// ============================================================================
+// Heading Checks
+// ============================================================================
+
+priv fn check_headings(doc: HtmlDocument, keyphrases: Vec<str>, synonyms: Vec<str>, mut out: Vec<CheckResult>) {
+    let h1_count: u64 = 0
+    let h1_text = ""
+    let subheadings: Vec<str> = []
+    let skipped_desc: Vec<str> = []
+    let prev_level: u8 = 0
+
+    for h in doc.headings {
+        if h.level == 1 {
+            h1_count += 1
+            if h1_text.is_empty() {
+                h1_text = h.text.clone()
+            }
+        } else if h.level == 2 || h.level == 3 {
+            subheadings.push(h.text.clone())
+        }
+        if prev_level > 0 && h.level > prev_level + 1 {
+            skipped_desc.push("h$prev_level->h${h.level}")
+        }
+        prev_level = h.level
+    }
+
+    if h1_count == 0 {
+        out.push(make_check(
+            "seo-h1-single",
+            Category.Content,
+            Severity.Error,
+            "Missing <h1> heading",
+            "No <h1> heading was found in the document.",
+            "Add a single <h1> heading that clearly states the page topic.",
+        ))
+    } else if h1_count > 1 {
+        out.push(make_check(
+            "seo-h1-single",
+            Category.Content,
+            Severity.Warning,
+            "Multiple <h1> headings found",
+            "Document contains $h1_count <h1> elements (recommended: 1).",
+            "Keep a single <h1> for the main page title and demote secondary headings to <h2>.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-h1-single",
+            Category.Content,
+            Severity.Good,
+            "Single <h1> heading present",
+            "Document has exactly one <h1> heading.",
+            "",
+        ))
+    }
+
+    if !skipped_desc.is_empty() {
+        let joined = std.text.join(skipped_desc, ", ")
+        out.push(make_check(
+            "seo-heading-hierarchy",
+            Category.Content,
+            Severity.Warning,
+            "Skipped heading levels detected",
+            "Heading hierarchy skips levels: $joined.",
+            "Use sequential heading levels (h1 -> h2 -> h3) without skipping levels.",
+        ))
+    } else if !doc.headings.is_empty() {
+        out.push(make_check(
+            "seo-heading-hierarchy",
+            Category.Content,
+            Severity.Good,
+            "Heading hierarchy is sequential",
+            "No skipped heading levels across ${doc.headings.len()} headings.",
+            "",
+        ))
+    }
+
+    if !keyphrases.is_empty() {
+        let primary = keyphrases[0].clone()
+        let primary_terms = build_primary_and_synonyms(primary, synonyms)
+        if !h1_text.is_empty() {
+            if contains_any_term(h1_text, primary_terms) {
+                out.push(make_check(
+                    "seo-h1-keyphrase",
+                    Category.Content,
+                    Severity.Good,
+                    "Keyphrase found in <h1>",
+                    "The <h1> heading includes the primary keyphrase or a synonym.",
+                    "",
+                ))
+            } else {
+                out.push(make_check(
+                    "seo-h1-keyphrase",
+                    Category.Content,
+                    Severity.Warning,
+                    "Keyphrase missing from <h1>",
+                    "The <h1> heading does not contain '$primary' or its synonyms.",
+                    "Include '$primary' in the main <h1> heading.",
+                ))
+            }
+        }
+
+        if !subheadings.is_empty() {
+            let all_terms = build_all_terms(keyphrases, synonyms)
+            let matched_subs: u64 = 0
+            for sh in subheadings {
+                if contains_any_term(sh, all_terms) {
+                    matched_subs += 1
+                }
+            }
+            if matched_subs > 0 {
+                out.push(make_check(
+                    "seo-subheading-keyphrase",
+                    Category.Content,
+                    Severity.Good,
+                    "Keyphrase found in subheadings",
+                    "$matched_subs of ${subheadings.len()} H2/H3 subheadings include a keyphrase or synonym.",
+                    "",
+                ))
+            } else {
+                out.push(make_check(
+                    "seo-subheading-keyphrase",
+                    Category.Content,
+                    Severity.Warning,
+                    "Keyphrase missing from subheadings",
+                    "None of the ${subheadings.len()} H2/H3 subheadings contain the keyphrase or synonyms.",
+                    "Use '$primary' or a synonym in at least one H2 or H3 subheading.",
+                ))
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Content, Word Count & Keyphrase Density Checks
+// ============================================================================
+
+priv fn check_content_and_keyphrases(doc: HtmlDocument, keyphrases: Vec<str>, synonyms: Vec<str>, mut out: Vec<CheckResult>) {
+    let words = count_words(doc.body_text)
+    if words < 100 {
+        out.push(make_check(
+            "seo-word-count",
+            Category.Content,
+            Severity.Error,
+            "Very thin content",
+            "Page has only $words words (recommended: >= 300).",
+            "Expand the page with substantive, helpful content of at least 300 words.",
+        ))
+    } else if words < 300 {
+        out.push(make_check(
+            "seo-word-count",
+            Category.Content,
+            Severity.Warning,
+            "Thin content",
+            "Page has $words words (recommended: >= 300).",
+            "Add more depth and useful detail to reach at least 300 words.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-word-count",
+            Category.Content,
+            Severity.Good,
+            "Sufficient word count",
+            "Page has $words words (>= 300).",
+            "",
+        ))
+    }
+
+    if keyphrases.is_empty() {
+        return
+    }
+
+    let primary = keyphrases[0].clone()
+    let primary_terms = build_primary_and_synonyms(primary, synonyms)
+
+    // Keyphrase in first paragraph
+    let intro = if !doc.paragraphs.is_empty() {
+        doc.paragraphs[0].clone()
+    } else {
+        doc.body_text.clone()
+    }
+    if contains_any_term(intro, primary_terms) {
+        out.push(make_check(
+            "seo-keyphrase-intro",
+            Category.Content,
+            Severity.Good,
+            "Keyphrase in first paragraph",
+            "Primary keyphrase or synonym appears in the opening paragraph.",
+            "",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-keyphrase-intro",
+            Category.Content,
+            Severity.Warning,
+            "Keyphrase missing from first paragraph",
+            "The opening paragraph does not mention '$primary' or its synonyms.",
+            "Introduce '$primary' naturally in the first paragraph to signal topic relevance early.",
+        ))
+    }
+
+    // Keyphrase density (0.5% - 3.0%)
+    if words > 0 {
+        let body_norm = normalize_for_match(doc.body_text)
+        let matched_word_slots: u64 = 0
+        let total_hits: u64 = 0
+        for term in primary_terms {
+            let tnorm = normalize_for_match(term)
+            if !tnorm.is_empty() {
+                let hits = count_phrase_occurrences(body_norm, tnorm)
+                if hits > 0 {
+                    total_hits += hits
+                    let twords = count_words(tnorm)
+                    matched_word_slots += hits * twords
+                }
+            }
+        }
+        // tenths of a percent: (matched_word_slots * 1000) / words
+        let density_tenths = (matched_word_slots * 1000) / words
+        let whole = density_tenths / 10
+        let frac = density_tenths % 10
+        if density_tenths < 5 {
+            out.push(make_check(
+                "seo-keyphrase-density",
+                Category.Content,
+                Severity.Warning,
+                "Keyphrase density is too low",
+                "Primary keyphrase/synonyms found $total_hits times (${whole}.${frac}%, target: 0.5%-3.0%).",
+                "Mention '$primary' (or its synonyms) naturally a few more times across the body copy.",
+            ))
+        } else if density_tenths > 30 {
+            out.push(make_check(
+                "seo-keyphrase-density",
+                Category.Content,
+                Severity.Warning,
+                "Keyphrase density is too high",
+                "Primary keyphrase/synonyms found $total_hits times (${whole}.${frac}%, target: 0.5%-3.0%).",
+                "Reduce repetitive uses of '$primary' to avoid keyword stuffing and keep density under 3.0%.",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-keyphrase-density",
+                Category.Content,
+                Severity.Good,
+                "Keyphrase density is balanced",
+                "Primary keyphrase/synonyms found $total_hits times (${whole}.${frac}%, target: 0.5%-3.0%).",
+                "",
+            ))
+        }
+    }
+
+    // Secondary keyphrases (2..5)
+    if keyphrases.len() > 1 {
+        let missing: Vec<str> = []
+        let covered: u64 = 0
+        for i in 1..keyphrases.len() {
+            let kp = keyphrases[i].clone()
+            if contains_phrase(doc.body_text, kp) || contains_phrase(doc.title, kp) {
+                covered += 1
+            } else {
+                missing.push(move kp)
+            }
+        }
+        let sec_total = keyphrases.len() - 1
+        if missing.is_empty() {
+            out.push(make_check(
+                "seo-secondary-keyphrases",
+                Category.Content,
+                Severity.Good,
+                "All secondary keyphrases covered",
+                "All $sec_total secondary keyphrases appear in the page content.",
+                "",
+            ))
+        } else {
+            let miss_str = std.text.join(missing, ", ")
+            out.push(make_check(
+                "seo-secondary-keyphrases",
+                Category.Content,
+                Severity.Warning,
+                "Secondary keyphrases missing",
+                "$covered of $sec_total secondary keyphrases found; missing: $miss_str.",
+                "Weave the missing secondary keyphrases naturally into subheadings or body paragraphs.",
+            ))
+        }
+    }
+}
+
+// ============================================================================
+// Image Checks
+// ============================================================================
+
+priv fn check_images(doc: HtmlDocument, keyphrases: Vec<str>, synonyms: Vec<str>, mut out: Vec<CheckResult>) {
+    let total = doc.images.len()
+    if total == 0 {
+        out.push(make_check(
+            "seo-image-alt",
+            Category.Content,
+            Severity.Warning,
+            "No images found on page",
+            "The document contains no <img> elements.",
+            "Add at least one relevant image with descriptive alt text to enrich the page.",
+        ))
+        return
+    }
+
+    let missing_alt: u64 = 0
+    let non_empty_alt: u64 = 0
+    let kp_in_alt = false
+    let all_terms = build_all_terms(keyphrases, synonyms)
+
+    for img in doc.images {
+        if !img.has_alt {
+            missing_alt += 1
+        } else if !img.alt.trim().is_empty() {
+            non_empty_alt += 1
+            if !keyphrases.is_empty() && contains_any_term(img.alt, all_terms) {
+                kp_in_alt = true
+            }
+        }
+    }
+
+    if missing_alt == 0 {
+        out.push(make_check(
+            "seo-image-alt",
+            Category.Content,
+            Severity.Good,
+            "All images have alt attributes",
+            "All $total images have an alt attribute ($non_empty_alt descriptive).",
+            "",
+        ))
+    } else if missing_alt == total {
+        out.push(make_check(
+            "seo-image-alt",
+            Category.Content,
+            Severity.Error,
+            "Images missing alt attributes",
+            "All $total images are missing the alt attribute.",
+            "Add descriptive alt text to content images (or alt=\"\" for purely decorative images).",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-image-alt",
+            Category.Content,
+            Severity.Warning,
+            "Some images missing alt attributes",
+            "$missing_alt of $total images are missing an alt attribute.",
+            "Add descriptive alt text to every missing <img> element.",
+        ))
+    }
+
+    if !keyphrases.is_empty() {
+        let primary = keyphrases[0].clone()
+        if kp_in_alt {
+            out.push(make_check(
+                "seo-image-alt-keyphrase",
+                Category.Content,
+                Severity.Good,
+                "Keyphrase found in image alt text",
+                "At least one image alt attribute contains the keyphrase or a synonym.",
+                "",
+            ))
+        } else {
+            out.push(make_check(
+                "seo-image-alt-keyphrase",
+                Category.Content,
+                Severity.Warning,
+                "Keyphrase missing from image alt text",
+                "None of the $total images include '$primary' (or a synonym) in their alt text.",
+                "Describe a relevant image using '$primary' naturally in its alt attribute.",
+            ))
+        }
+    }
+}
+
+// ============================================================================
+// Link Checks
+// ============================================================================
+
+priv fn is_generic_anchor(text: str) -> bool {
+    let norm = normalize_for_match(text)
+    if norm.is_empty() {
+        return false
+    }
+    norm == "click here"
+        || norm == "read more"
+        || norm == "learn more"
+        || norm == "more"
+        || norm == "here"
+        || norm == "link"
+        || norm == "this link"
+        || norm == "clic aqui"
+        || norm == "haz clic aqui"
+        || norm == "leer mas"
+        || norm == "ver mas"
+        || norm == "mas informacion"
+        || norm == "aqui"
+}
+
+priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
+    let internal_count: u64 = 0
+    let outbound_count: u64 = 0
+    let generic_anchors: Vec<str> = []
+
+    for link in doc.links {
+        let href = link.href.trim()
+        if href.is_empty() || href.starts_with("#") || to_ascii_lower(href).starts_with("javascript:") {
+            continue
+        }
+        if link.is_external {
+            outbound_count += 1
+        } else {
+            internal_count += 1
+        }
+        if is_generic_anchor(link.text) {
+            if generic_anchors.len() < 5 {
+                generic_anchors.push("'${link.text}'")
+            }
+        }
+    }
+
+    if internal_count >= 1 {
+        out.push(make_check(
+            "seo-internal-links",
+            Category.Links,
+            Severity.Good,
+            "Internal links present",
+            "Found $internal_count internal link(s).",
+            "",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-internal-links",
+            Category.Links,
+            Severity.Warning,
+            "No internal links found",
+            "Page has 0 internal links to other pages on the site.",
+            "Add at least one contextual internal link to a related page on your site.",
+        ))
+    }
+
+    if outbound_count >= 1 {
+        out.push(make_check(
+            "seo-outbound-links",
+            Category.Links,
+            Severity.Good,
+            "Outbound links present",
+            "Found $outbound_count outbound link(s).",
+            "",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-outbound-links",
+            Category.Links,
+            Severity.Warning,
+            "No outbound links found",
+            "Page has 0 outbound links to external sources.",
+            "Add at least one outbound link to a trustworthy external reference where helpful.",
+        ))
+    }
+
+    if generic_anchors.is_empty() {
+        out.push(make_check(
+            "seo-generic-anchors",
+            Category.Links,
+            Severity.Good,
+            "Descriptive anchor text used",
+            "No generic anchor texts (e.g. 'click here', 'leer más') were found.",
+            "",
+        ))
+    } else {
+        let joined = std.text.join(generic_anchors, ", ")
+        out.push(make_check(
+            "seo-generic-anchors",
+            Category.Links,
+            Severity.Warning,
+            "Generic anchor text detected",
+            "Found non-descriptive anchor text: $joined.",
+            "Replace generic link labels with descriptive anchor text that states the destination topic.",
+        ))
+    }
+}
+
+// ============================================================================
+// Technical & Social Meta Checks
+// ============================================================================
+
+priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>) {
+    // Canonical
+    let canon = doc.canonical.trim()
+    if canon.is_empty() {
+        out.push(make_check(
+            "seo-canonical",
+            Category.Technical,
+            Severity.Warning,
+            "Missing canonical URL",
+            "No <link rel=\"canonical\"> tag was found.",
+            "Add <link rel=\"canonical\" href=\"https://...\"> pointing to the preferred URL.",
+        ))
+    } else if !is_valid_http_url(canon) {
+        out.push(make_check(
+            "seo-canonical",
+            Category.Technical,
+            Severity.Error,
+            "Invalid canonical URL",
+            "Canonical href '$canon' is not a valid absolute HTTP(S) URL.",
+            "Set <link rel=\"canonical\"> to a full absolute URL starting with https://.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-canonical",
+            Category.Technical,
+            Severity.Good,
+            "Valid canonical URL present",
+            "Canonical URL is set to '$canon'.",
+            "",
+        ))
+    }
+
+    // Meta robots / noindex
+    let robots_low = to_ascii_lower(doc.meta_robots)
+    if robots_low.contains("noindex") {
+        out.push(make_check(
+            "seo-meta-robots",
+            Category.Technical,
+            Severity.Error,
+            "Page is marked noindex",
+            "<meta name=\"robots\" content=\"${doc.meta_robots}\"> blocks search indexing.",
+            "Remove 'noindex' from meta robots if this page should appear in search results.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-meta-robots",
+            Category.Technical,
+            Severity.Good,
+            "Page is indexable",
+            "No 'noindex' directive detected in meta robots.",
+            "",
+        ))
+    }
+
+    // Social: Open Graph + Twitter Card
+    let missing_social: Vec<str> = []
+    if doc.og_title.trim().is_empty() {
+        missing_social.push("og:title")
+    }
+    if doc.og_description.trim().is_empty() {
+        missing_social.push("og:description")
+    }
+    if doc.og_image.trim().is_empty() {
+        missing_social.push("og:image")
+    }
+    if doc.og_url.trim().is_empty() {
+        missing_social.push("og:url")
+    }
+    if doc.twitter_card.trim().is_empty() {
+        missing_social.push("twitter:card")
+    }
+
+    if missing_social.is_empty() {
+        out.push(make_check(
+            "seo-social-meta",
+            Category.Technical,
+            Severity.Good,
+            "Social metadata is complete",
+            "All required Open Graph (og:title, og:description, og:image, og:url) and twitter:card tags are present.",
+            "",
+        ))
+    } else {
+        let miss_str = std.text.join(missing_social, ", ")
+        out.push(make_check(
+            "seo-social-meta",
+            Category.Technical,
+            Severity.Warning,
+            "Incomplete social metadata",
+            "Missing social meta tags: $miss_str.",
+            "Add the missing Open Graph and Twitter Card meta tags for clean social previews.",
+        ))
+    }
+
+    // <html lang>
+    let lang = doc.lang.trim()
+    if lang.len() >= 2 {
+        out.push(make_check(
+            "seo-html-lang",
+            Category.Technical,
+            Severity.Good,
+            "HTML lang attribute present",
+            "Document declares lang=\"$lang\".",
+            "",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-html-lang",
+            Category.Technical,
+            Severity.Warning,
+            "Missing <html lang> attribute",
+            "The <html> element does not specify a valid lang attribute.",
+            "Add lang=\"en\" or lang=\"es\" (matching the page language) to the <html> tag.",
+        ))
+    }
+}
+
+// ============================================================================
+// JSON-LD Schema Validation
+// ============================================================================
+
+priv fn has_non_empty_field(v: std.json.Value, key: str) -> bool {
+    let .Some(fv) = v.get_view(key) else {
+        return false
+    }
+    if fv.is_null() {
+        return false
+    }
+    if fv.is_str() {
+        let s = fv.as_str() ?? ""
+        return !s.trim().is_empty()
+    }
+    if fv.is_array() {
+        return fv.len() > 0
+    }
+    true
+}
+
+priv fn extract_schema_types(v: std.json.Value) -> Vec<str> {
+    let types: Vec<str> = []
+    let .Some(tv) = v.get_view("@type") else {
+        return types
+    }
+    if tv.is_str() {
+        let s = (tv.as_str() ?? "").trim()
+        if !s.is_empty() {
+            types.push(move s)
+        }
+    } else if tv.is_array() {
+        let n = tv.len()
+        for i in 0..n {
+            if tv.at_view(i) is .Some(elem) {
+                if elem.as_str() is .Some(s) {
+                    let st = s.trim()
+                    if !st.is_empty() {
+                        types.push(move st)
+                    }
+                }
+            }
+        }
+    }
+    types
+}
+
+priv fn context_mentions_schema_org(v: std.json.Value) -> bool {
+    let .Some(cv) = v.get_view("@context") else {
+        return false
+    }
+    if cv.is_str() {
+        let s = to_ascii_lower(cv.as_str() ?? "")
+        return s.contains("schema.org")
+    }
+    if cv.is_array() {
+        let n = cv.len()
+        for i in 0..n {
+            if cv.at_view(i) is .Some(elem) {
+                if elem.as_str() is .Some(s) {
+                    if to_ascii_lower(s).contains("schema.org") {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    if cv.is_object() {
+        let enc = to_ascii_lower(cv.encode())
+        return enc.contains("schema.org")
+    }
+    false
+}
+
+priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_notes: Vec<str>) {
+    let req: Vec<str> = []
+    if schema_type == "Article" || schema_type == "NewsArticle" || schema_type == "BlogPosting" {
+        if !has_non_empty_field(v, "headline") {
+            req.push("headline")
+        }
+        if !has_non_empty_field(v, "author") {
+            req.push("author")
+        }
+        if !has_non_empty_field(v, "datePublished") {
+            req.push("datePublished")
+        }
+        if !has_non_empty_field(v, "image") {
+            req.push("image")
+        }
+    } else if schema_type == "FAQPage" {
+        if !has_non_empty_field(v, "mainEntity") {
+            req.push("mainEntity")
+        }
+    } else if schema_type == "HowTo" {
+        if !has_non_empty_field(v, "name") {
+            req.push("name")
+        }
+        if !has_non_empty_field(v, "step") {
+            req.push("step")
+        }
+    } else if schema_type == "BreadcrumbList" {
+        if !has_non_empty_field(v, "itemListElement") {
+            req.push("itemListElement")
+        }
+    } else if schema_type == "WebSite" {
+        if !has_non_empty_field(v, "name") {
+            req.push("name")
+        }
+        if !has_non_empty_field(v, "url") {
+            req.push("url")
+        }
+    } else if schema_type == "Organization" || schema_type == "LocalBusiness" {
+        if !has_non_empty_field(v, "name") {
+            req.push("name")
+        }
+        if !has_non_empty_field(v, "url") {
+            req.push("url")
+        }
+        if !has_non_empty_field(v, "logo") {
+            req.push("logo")
+        }
+    } else if schema_type == "Product" {
+        if !has_non_empty_field(v, "name") {
+            req.push("name")
+        }
+        if !has_non_empty_field(v, "offers") {
+            req.push("offers")
+        }
+    } else if schema_type == "RealEstateListing" {
+        if !has_non_empty_field(v, "name") && !has_non_empty_field(v, "description") {
+            req.push("name")
+        }
+        if !has_non_empty_field(v, "url") {
+            req.push("url")
+        }
+        if !has_non_empty_field(v, "offers") && !has_non_empty_field(v, "datePosted") {
+            req.push("offers/datePosted")
+        }
+    }
+
+    if !req.is_empty() {
+        let joined = std.text.join(req, ", ")
+        missing_notes.push("$schema_type missing [$joined]")
+    }
+}
+
+priv fn inspect_schema_object(
+    obj: std.json.Value,
+    require_context: bool,
+    block_idx: u64,
+    mut valid_types: Vec<str>,
+    mut errors: Vec<str>,
+    mut missing_notes: Vec<str>,
+) {
+    if require_context && !context_mentions_schema_org(obj) {
+        errors.push("block #$block_idx missing valid @context (https://schema.org)")
+    }
+
+    if obj.get_view("@graph") is .Some(graph) {
+        if graph.is_array() {
+            let n = graph.len()
+            if n == 0 {
+                errors.push("block #$block_idx has empty @graph")
+            }
+            for i in 0..n {
+                if graph.at_view(i) is .Some(node) {
+                    if node.is_object() {
+                        let ntypes = extract_schema_types(node)
+                        if ntypes.is_empty() {
+                            errors.push("block #$block_idx @graph[${i}] missing @type")
+                        } else {
+                            for t in ntypes {
+                                valid_types.push(t.clone())
+                                validate_entity_fields(node, t, mut missing_notes)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+    }
+
+    let types = extract_schema_types(obj)
+    if types.is_empty() {
+        errors.push("block #$block_idx missing @type")
+    } else {
+        for t in types {
+            valid_types.push(t.clone())
+            validate_entity_fields(obj, t, mut missing_notes)
+        }
+    }
+}
+
+priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
+    if doc.json_ld_blocks.is_empty() {
+        out.push(make_check(
+            "seo-schema-present",
+            Category.Schema,
+            Severity.Warning,
+            "No JSON-LD structured data found",
+            "Page does not include any <script type=\"application/ld+json\"> blocks.",
+            "Add JSON-LD structured data (e.g. Article, FAQPage, Organization, or BreadcrumbList) with @context https://schema.org.",
+        ))
+        return
+    }
+
+    let valid_types: Vec<str> = []
+    let parse_or_struct_errors: Vec<str> = []
+    let missing_notes: Vec<str> = []
+
+    let block_num: u64 = 0
+    for raw in doc.json_ld_blocks {
+        block_num += 1
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(raw)
+        let .Some(val) = parsed else {
+            parse_or_struct_errors.push("block #$block_num is not valid JSON")
+            continue
+        }
+
+        if val.is_object() {
+            inspect_schema_object(val, true, block_num, mut valid_types, mut parse_or_struct_errors, mut missing_notes)
+        } else if val.is_array() {
+            let n = val.len()
+            if n == 0 {
+                parse_or_struct_errors.push("block #$block_num is an empty JSON array")
+            }
+            for i in 0..n {
+                if val.at_view(i) is .Some(elem) {
+                    if elem.is_object() {
+                        inspect_schema_object(elem, true, block_num, mut valid_types, mut parse_or_struct_errors, mut missing_notes)
+                    } else {
+                        parse_or_struct_errors.push("block #$block_num item [$i] is not a JSON object")
+                    }
+                }
+            }
+        } else {
+            parse_or_struct_errors.push("block #$block_num root must be a JSON object or array")
+        }
+    }
+
+    if !parse_or_struct_errors.is_empty() {
+        let joined = std.text.join(parse_or_struct_errors, "; ")
+        out.push(make_check(
+            "seo-schema-valid",
+            Category.Schema,
+            Severity.Error,
+            "Invalid JSON-LD structured data",
+            "Found schema errors: $joined.",
+            "Fix JSON syntax and ensure every JSON-LD block defines @context \"https://schema.org\" and a valid @type.",
+        ))
+    } else {
+        let type_list = std.text.join(valid_types, ", ")
+        out.push(make_check(
+            "seo-schema-valid",
+            Category.Schema,
+            Severity.Good,
+            "Valid JSON-LD structured data",
+            "Parsed ${doc.json_ld_blocks.len()} JSON-LD block(s) with types: $type_list.",
+            "",
+        ))
+    }
+
+    if !missing_notes.is_empty() {
+        let joined = std.text.join(missing_notes, "; ")
+        out.push(make_check(
+            "seo-schema-fields",
+            Category.Schema,
+            Severity.Warning,
+            "JSON-LD missing recommended fields",
+            "Schema entities missing key fields: $joined.",
+            "Populate the missing Schema.org fields to qualify for rich results.",
+        ))
+    } else if !valid_types.is_empty() {
+        out.push(make_check(
+            "seo-schema-fields",
+            Category.Schema,
+            Severity.Good,
+            "JSON-LD required fields present",
+            "All recognized Schema.org types include their key fields.",
+            "",
+        ))
+    }
+}
+
+// ============================================================================
+// Public Page SEO Entrypoint
+// ============================================================================
+
+pub fn run_seo_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
+    let out: Vec<CheckResult> = []
+    let keyphrases = collect_keyphrases(opts)
+    let synonyms = collect_synonyms(opts)
+
+    check_title(doc, keyphrases, synonyms, mut out)
+    check_meta_description(doc, keyphrases, synonyms, mut out)
+    check_url_slug(opts, keyphrases, synonyms, mut out)
+    check_headings(doc, keyphrases, synonyms, mut out)
+    check_content_and_keyphrases(doc, keyphrases, synonyms, mut out)
+    check_images(doc, keyphrases, synonyms, mut out)
+    check_links(doc, mut out)
+    check_technical_and_social(doc, mut out)
+    check_json_ld(doc, mut out)
+
+    out
+}
+
+// ============================================================================
+// Cross-Page Site SEO Checks
+// ============================================================================
+
+priv fn normalize_site_path(url: str) -> str {
+    let p = extract_url_path(url)
+    let low = to_ascii_lower(p.trim())
+    if low.is_empty() {
+        return "/"
+    }
+    let s = if low.starts_with("./") {
+        low[1..low.len()].clone()
+    } else if !low.starts_with("/") {
+        "/$low"
+    } else {
+        low
+    }
+    let end = s.len()
+    while end > 1 && s.byte(end - 1) == 47 {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
+priv fn is_entry_page(norm_path: str) -> bool {
+    norm_path == "/" || norm_path == "/index.html" || norm_path == "/index.htm" || norm_path.ends_with("/index.html")
+}
+
+priv fn is_stopword(w: str) -> bool {
+    // English stopwords
+    if w == "the" || w == "and" || w == "for" || w == "that" || w == "with" || w == "this" || w == "from"
+        || w == "your" || w == "have" || w == "will" || w == "are" || w == "was" || w == "were" || w == "been"
+        || w == "they" || w == "them" || w == "their" || w == "what" || w == "when" || w == "where" || w == "which"
+        || w == "about" || w == "into" || w == "more" || w == "also" || w == "than" || w == "then" || w == "there"
+        || w == "these" || w == "those" || w == "some" || w == "such" || w == "only" || w == "over" || w == "very"
+        || w == "just" || w == "should" || w == "could" || w == "would" || w == "other" || w == "each" || w == "most"
+        || w == "page" || w == "site" || w == "here" || w == "using" || w == "make" || w == "like"
+    {
+        return true
+    }
+    // Spanish stopwords
+    w == "para" || w == "como" || w == "pero" || w == "este" || w == "esta" || w == "estos" || w == "estas"
+        || w == "todo" || w == "toda" || w == "todos" || w == "todas" || w == "sobre" || w == "entre" || w == "desde"
+        || w == "hasta" || w == "donde" || w == "cuando" || w == "porque" || w == "puede" || w == "pueden"
+        || w == "tiene" || w == "tienen" || w == "hacer" || w == "solo" || w == "cada" || w == "tambien"
+        || w == "aqui" || w == "mas" || w == "unos" || w == "unas" || w == "otro" || w == "otra" || w == "otros"
+        || w == "otras" || w == "nuestro" || w == "nuestra" || w == "ellos" || w == "ellas" || w == "nosotros"
+}
+
+priv struct TermCount {
+    term: str,
+    count: u64,
+}
+
+priv fn extract_prominent_terms(text: str) -> Vec<str> {
+    let norm = normalize_for_match(text)
+    let words = norm.split(" ")
+    let counts: Map<str, u64> = Map.new()
+    for w in words {
+        if w.len() >= 4 && !is_stopword(w) {
+            let prev = counts.lookup(w) ?? 0
+            counts.insert(w.clone(), prev + 1)
+        }
+    }
+    let pairs: Vec<TermCount> = []
+    for k in counts.keys_view() {
+        let c = counts.lookup(k) ?? 0
+        if c >= 2 {
+            pairs.push(TermCount { term: k.clone(), count: c })
+        }
+    }
+    // Fall back to single-occurrence terms if text is short
+    if pairs.is_empty() {
+        for k in counts.keys_view() {
+            let c = counts.lookup(k) ?? 0
+            pairs.push(TermCount { term: k.clone(), count: c })
+        }
+    }
+    pairs.sort_by { a, b =>
+        if a.count > b.count {
+            Ordering.Less
+        } else if a.count < b.count {
+            Ordering.Greater
+        } else if a.term < b.term {
+            Ordering.Less
+        } else if a.term > b.term {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    let top: Vec<str> = []
+    let limit = if pairs.len() < 12 { pairs.len() } else { 12 }
+    for i in 0..limit {
+        top.push(pairs[i].term.clone())
+    }
+    top
+}
+
+pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
+    let out: Vec<CheckResult> = []
+    if pages.is_empty() {
+        return out
+    }
+
+    // 1. Duplicate <title>
+    let title_map: Map<str, Vec<str>> = Map.new()
+    for p in pages {
+        let tnorm = normalize_whitespace(to_ascii_lower(p.title))
+        if !tnorm.is_empty() {
+            let urls = title_map.lookup(tnorm) ?? []
+            urls.push(p.url.clone())
+            title_map.insert(move tnorm, move urls)
+        }
+    }
+    let dup_titles: Vec<str> = []
+    for k in title_map.keys_view() {
+        if title_map.get_view(k) is .Some(urls) {
+            if urls.len() > 1 {
+                let ulist = std.text.join(urls, ", ")
+                dup_titles.push("'$k' ($ulist)")
+            }
+        }
+    }
+    if dup_titles.is_empty() {
+        out.push(make_check(
+            "site-duplicate-titles",
+            Category.Technical,
+            Severity.Good,
+            "All page titles are unique",
+            "Checked ${pages.len()} page(s); no duplicate <title> tags found.",
+            "",
+        ))
+    } else {
+        let joined = std.text.join(dup_titles, "; ")
+        out.push(make_check(
+            "site-duplicate-titles",
+            Category.Technical,
+            Severity.Error,
+            "Duplicate <title> tags across pages",
+            "Duplicate titles found: $joined.",
+            "Give each page a unique <title> targeting its own primary keyphrase.",
+        ))
+    }
+
+    // 2. Duplicate meta descriptions
+    let desc_map: Map<str, Vec<str>> = Map.new()
+    for p in pages {
+        let dnorm = normalize_whitespace(to_ascii_lower(p.meta_description))
+        if !dnorm.is_empty() {
+            let urls = desc_map.lookup(dnorm) ?? []
+            urls.push(p.url.clone())
+            desc_map.insert(move dnorm, move urls)
+        }
+    }
+    let dup_descs: Vec<str> = []
+    for k in desc_map.keys_view() {
+        if desc_map.get_view(k) is .Some(urls) {
+            if urls.len() > 1 {
+                let ulist = std.text.join(urls, ", ")
+                dup_descs.push("($ulist)")
+            }
+        }
+    }
+    if dup_descs.is_empty() {
+        out.push(make_check(
+            "site-duplicate-descriptions",
+            Category.Technical,
+            Severity.Good,
+            "All meta descriptions are unique",
+            "Checked ${pages.len()} page(s); no duplicate meta descriptions found.",
+            "",
+        ))
+    } else {
+        let joined = std.text.join(dup_descs, "; ")
+        out.push(make_check(
+            "site-duplicate-descriptions",
+            Category.Technical,
+            Severity.Warning,
+            "Duplicate meta descriptions across pages",
+            "Pages sharing identical meta descriptions: $joined.",
+            "Write a distinct meta description for each page summarizing its unique content.",
+        ))
+    }
+
+    // 3. Orphan pages (0 inbound internal links from other audited pages)
+    let page_paths: Vec<str> = []
+    let inbound_counts: Vec<u64> = []
+    for p in pages {
+        page_paths.push(normalize_site_path(p.url))
+        inbound_counts.push(0)
+    }
+
+    for i in 0..pages.len() {
+        let src_path = page_paths[i].clone()
+        let seen_targets: Set<u64> = Set.new()
+        for raw_link in pages[i].internal_links {
+            let target_path = normalize_site_path(raw_link)
+            if target_path == src_path {
+                continue
+            }
+            for j in 0..pages.len() {
+                if i != j && page_paths[j] == target_path {
+                    if !seen_targets.contains(j) {
+                        seen_targets.insert(j)
+                        inbound_counts[j] = inbound_counts[j] + 1
+                    }
+                }
+            }
+        }
+    }
+
+    if pages.len() > 1 {
+        let orphans: Vec<str> = []
+        for i in 0..pages.len() {
+            if inbound_counts[i] == 0 && !is_entry_page(page_paths[i]) {
+                orphans.push(pages[i].url.clone())
+            }
+        }
+        if orphans.is_empty() {
+            out.push(make_check(
+                "site-orphan-pages",
+                Category.Links,
+                Severity.Good,
+                "No orphan pages detected",
+                "All non-root audited pages receive at least one internal link.",
+                "",
+            ))
+        } else {
+            let joined = std.text.join(orphans, ", ")
+            out.push(make_check(
+                "site-orphan-pages",
+                Category.Links,
+                Severity.Warning,
+                "Orphan pages detected",
+                "Pages with 0 inbound internal links from other audited pages: $joined.",
+                "Add contextual internal links from related pages to these orphan URLs.",
+            ))
+        }
+    }
+
+    // 4. Internal link suggestions between unlinked pages sharing prominent terms
+    if pages.len() > 1 {
+        let page_terms: Vec<Vec<str>> = []
+        for p in pages {
+            let combined = "${p.title} ${p.body_text}"
+            page_terms.push(extract_prominent_terms(combined))
+        }
+
+        let suggestions: Vec<str> = []
+        for i in 0..pages.len() {
+            if suggestions.len() >= 5 {
+                break
+            }
+            for j in 0..pages.len() {
+                if i == j || suggestions.len() >= 5 {
+                    continue
+                }
+                let target_path = page_paths[j].clone()
+                let already_linked = for raw_link in pages[i].internal_links {
+                    if normalize_site_path(raw_link) == target_path {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if already_linked {
+                    continue
+                }
+                let shared: Vec<str> = []
+                for t in page_terms[i] {
+                    if page_terms[j].contains(t) && shared.len() < 3 {
+                        shared.push(t.clone())
+                    }
+                }
+                if !shared.is_empty() {
+                    let s_terms = std.text.join(shared, ", ")
+                    suggestions.push("${pages[i].url} -> ${pages[j].url} (shared: $s_terms)")
+                }
+            }
+        }
+
+        if suggestions.is_empty() {
+            out.push(make_check(
+                "site-internal-link-suggestions",
+                Category.Links,
+                Severity.Good,
+                "No missing internal link opportunities",
+                "Related audited pages are already interlinked.",
+                "",
+            ))
+        } else {
+            let joined = std.text.join(suggestions, "; ")
+            out.push(make_check(
+                "site-internal-link-suggestions",
+                Category.Links,
+                Severity.Warning,
+                "Internal link opportunities found",
+                "Suggested links between unlinked related pages: $joined.",
+                "Add contextual internal links between pages that share core topics.",
+            ))
+        }
+    }
+
+    out
+}
+
+// ============================================================================
+// Scoring & Traffic Lights
+// ============================================================================
+
+priv fn compute_bucket_score(good: u64, warnings: u64, errors: u64) -> u64 {
+    let total = good + warnings + errors
+    if total == 0 {
+        return 100
+    }
+    let points = good * 100 + warnings * 50
+    points / total
+}
+
+pub fn score_checks(checks: Vec<CheckResult>) -> PageScore {
+    let seo_good: u64 = 0
+    let seo_warn: u64 = 0
+    let seo_err: u64 = 0
+
+    let read_good: u64 = 0
+    let read_warn: u64 = 0
+    let read_err: u64 = 0
+
+    let aeo_good: u64 = 0
+    let aeo_warn: u64 = 0
+    let aeo_err: u64 = 0
+
+    let total_good: u64 = 0
+    let total_warn: u64 = 0
+    let total_err: u64 = 0
+
+    for c in checks {
+        let is_good = c.severity == "good"
+        let is_warn = c.severity == "warning"
+        if is_good {
+            total_good += 1
+        } else if is_warn {
+            total_warn += 1
+        } else {
+            total_err += 1
+        }
+
+        if c.category == "readability" {
+            if is_good {
+                read_good += 1
+            } else if is_warn {
+                read_warn += 1
+            } else {
+                read_err += 1
+            }
+        } else if c.category == "aeo" {
+            if is_good {
+                aeo_good += 1
+            } else if is_warn {
+                aeo_warn += 1
+            } else {
+                aeo_err += 1
+            }
+        } else {
+            if is_good {
+                seo_good += 1
+            } else if is_warn {
+                seo_warn += 1
+            } else {
+                seo_err += 1
+            }
+        }
+    }
+
+    let seo_score = compute_bucket_score(seo_good, seo_warn, seo_err)
+    let readability_score = compute_bucket_score(read_good, read_warn, read_err)
+    let aeo_score = compute_bucket_score(aeo_good, aeo_warn, aeo_err)
+
+    PageScore {
+        seo_score: seo_score,
+        seo_light: traffic_light_str(light_for_score(seo_score)),
+        readability_score: readability_score,
+        readability_light: traffic_light_str(light_for_score(readability_score)),
+        aeo_score: aeo_score,
+        aeo_light: traffic_light_str(light_for_score(aeo_score)),
+        errors: total_err,
+        warnings: total_warn,
+        good: total_good,
+    }
+}

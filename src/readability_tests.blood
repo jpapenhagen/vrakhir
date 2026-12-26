@@ -1,0 +1,164 @@
+namespace vrakhir
+
+priv fn find_readability_check(checks: Vec<CheckResult>, id: str) -> Option<CheckResult> {
+    for c in checks {
+        if c.id == id {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+test "detect_language honors opts.lang, doc.lang, and text heuristics" {
+    let en_doc = parse_document("<html lang=\"en-US\"><body><p>The quick brown fox jumps over the lazy dog.</p></body></html>", "")
+    let es_doc = parse_document("<html lang=\"es-ES\"><body><p>El rápido zorro marrón salta sobre el perro.</p></body></html>", "")
+    let auto_opts = default_audit_options()
+
+    assert detect_language(en_doc, auto_opts) == "en"
+    assert detect_language(es_doc, auto_opts) == "es"
+
+    let force_es = AuditOptions { url: "", keyphrases: [], synonyms: [], lang: "es" }
+    assert detect_language(en_doc, force_es) == "es"
+
+    let force_en = AuditOptions { url: "", keyphrases: [], synonyms: [], lang: "en" }
+    assert detect_language(es_doc, force_en) == "en"
+
+    let no_lang_es = parse_document("<html><body><p>¿Cómo comprar una casa en la ciudad? Además, es muy fácil comparar precios por zona.</p></body></html>", "")
+    assert detect_language(no_lang_es, auto_opts) == "es"
+
+    let no_lang_en = parse_document("<html><body><p>How to brew great coffee at home with fresh beans and clean water.</p></body></html>", "")
+    assert detect_language(no_lang_en, auto_opts) == "en"
+}
+
+test "syllable counters work accurately for English and Spanish" {
+    assert count_syllables_en("cat") == 1
+    assert count_syllables_en("table") == 2
+    assert count_syllables_en("coffee") == 2
+    assert count_syllables_en("simple") == 2
+    assert count_syllables_en("walked") == 1
+    assert count_syllables_en("started") == 2
+    assert count_syllables_en("computer") == 3
+    assert count_syllables_en("education") >= 3
+
+    assert count_syllables_es("casa") == 2
+    assert count_syllables_es("país") == 2
+    assert count_syllables_es("tierra") == 2
+    assert count_syllables_es("poeta") == 3
+    assert count_syllables_es("queso") == 2
+    assert count_syllables_es("guerra") == 2
+    assert count_syllables_es("comunicación") == 5
+}
+
+test "run_readability_checks passes clean English article" {
+    let html = """
+<html lang="en">
+<body>
+  <h1>Simple Coffee Guide</h1>
+  <p>Good coffee starts with fresh beans. First, grind the beans right before brewing. Next, heat clean water until it is just off the boil.</p>
+  <h2>Brewing Steps</h2>
+  <p>Pour the hot water slowly over the grounds. However, do not rush this step. For example, wait thirty seconds so the coffee blooms well. Finally, enjoy your warm cup.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/coffee")
+    let checks = run_readability_checks(doc, default_audit_options())
+
+    let score_c = find_readability_check(checks, "readability-score")
+    assert score_c is .Some(c) && c.severity == "good"
+
+    let sent_c = find_readability_check(checks, "readability-sentence-length")
+    assert sent_c is .Some(c) && c.severity == "good"
+
+    let para_c = find_readability_check(checks, "readability-paragraph-length")
+    assert para_c is .Some(c) && c.severity == "good"
+
+    let sub_c = find_readability_check(checks, "readability-subheading-distribution")
+    assert sub_c is .Some(c) && c.severity == "good"
+
+    let consec_c = find_readability_check(checks, "readability-consecutive-sentences")
+    assert consec_c is .Some(c) && c.severity == "good"
+
+    let trans_c = find_readability_check(checks, "readability-transition-words")
+    assert trans_c is .Some(c) && c.severity == "good"
+
+    let passive_c = find_readability_check(checks, "readability-passive-voice")
+    assert passive_c is .Some(c) && c.severity == "good"
+}
+
+test "run_readability_checks passes clean Spanish article using Fernandez Huerta" {
+    let html = """
+<html lang="es">
+<body>
+  <h1>Guía rápida para comprar casa</h1>
+  <p>Comprar una casa es una meta muy clara. Primero, revisá tu presupuesto con calma. Además, compará los precios por zona antes de decidir.</p>
+  <h2>Pasos clave</h2>
+  <p>Visitá cada barrio de día y de noche. Sin embargo, no olvides revisar los papeles legales. Por ejemplo, pedí el folio real al dueño. Finalmente, firmá el contrato con un notario.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/guia")
+    let checks = run_readability_checks(doc, default_audit_options())
+
+    let score_c = find_readability_check(checks, "readability-score")
+    assert score_c is .Some(c) && c.severity == "good" && c.detail.contains("Fernández Huerta")
+
+    let sent_c = find_readability_check(checks, "readability-sentence-length")
+    assert sent_c is .Some(c) && c.severity == "good"
+
+    let trans_c = find_readability_check(checks, "readability-transition-words")
+    assert trans_c is .Some(c) && c.severity == "good"
+
+    let passive_c = find_readability_check(checks, "readability-passive-voice")
+    assert passive_c is .Some(c) && c.severity == "good"
+}
+
+test "run_readability_checks flags long sentences, long paragraphs, long sections, consecutive starts, low transitions, and passive voice in English" {
+    // Build a > 310 word single paragraph with long sentences, consecutive starts, and passive voice
+    let long_block = ""
+    for _ in 0..14 {
+        long_block.push("The architectural documentation was written by senior specialists who carefully maintained every single intricate specification across multiple interconnected organizational departments without simplifying complex terminology. ")
+    }
+    let html = "<html lang=\"en\"><body><h1>Dense Report</h1><p>$long_block</p></body></html>"
+    let doc = parse_document(html, "")
+    let checks = run_readability_checks(doc, default_audit_options())
+
+    let score_c = find_readability_check(checks, "readability-score")
+    assert score_c is .Some(c) && (c.severity == "error" || c.severity == "warning")
+
+    let sent_c = find_readability_check(checks, "readability-sentence-length")
+    assert sent_c is .Some(c) && c.severity == "error"
+
+    let para_c = find_readability_check(checks, "readability-paragraph-length")
+    assert para_c is .Some(c) && c.severity == "error"
+
+    let sub_c = find_readability_check(checks, "readability-subheading-distribution")
+    assert sub_c is .Some(c) && (c.severity == "warning" || c.severity == "error")
+
+    let consec_c = find_readability_check(checks, "readability-consecutive-sentences")
+    assert consec_c is .Some(c) && c.severity == "warning"
+
+    let trans_c = find_readability_check(checks, "readability-transition-words")
+    assert trans_c is .Some(c) && c.severity == "error"
+
+    let passive_c = find_readability_check(checks, "readability-passive-voice")
+    assert passive_c is .Some(c) && c.severity == "error"
+}
+
+test "run_readability_checks flags Spanish passive voice and low transitions" {
+    let html = """
+<html lang="es">
+<body>
+  <h1>Informe técnico</h1>
+  <p>El edificio fue construido en diez meses. Los planos fueron aprobados por el municipio. Las unidades son vendidas por la agencia. Se ofrecen descuentos especiales en la preventa. Se recomienda revisar el contrato completo.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "")
+    let checks = run_readability_checks(doc, default_audit_options())
+
+    let passive_c = find_readability_check(checks, "readability-passive-voice")
+    assert passive_c is .Some(c) && c.severity == "error"
+
+    let trans_c = find_readability_check(checks, "readability-transition-words")
+    assert trans_c is .Some(c) && c.severity == "error"
+}

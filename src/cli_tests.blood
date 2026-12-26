@@ -1,0 +1,257 @@
+namespace vrakhir
+
+priv fn sample_good_html() -> str {
+    let out = ""
+    out.push("<!DOCTYPE html><html lang=\"en\"><head>")
+    out.push("<title>Technical SEO Guide for Fast Websites</title>")
+    out.push("<meta name=\"description\" content=\"Learn how technical SEO improves crawlability, page speed, structured data, and organic rankings for modern websites.\">")
+    out.push("<link rel=\"canonical\" href=\"https://example.com/technical-seo-guide\">")
+    out.push("<meta property=\"og:title\" content=\"Technical SEO Guide for Fast Websites\">")
+    out.push("<meta property=\"og:description\" content=\"Learn how technical SEO improves crawlability and organic rankings.\">")
+    out.push("<meta property=\"og:image\" content=\"https://example.com/seo.png\">")
+    out.push("<meta property=\"og:url\" content=\"https://example.com/technical-seo-guide\">")
+    out.push("<meta name=\"twitter:card\" content=\"summary_large_image\">")
+    out.push("<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"headline\":\"Technical SEO Guide\",\"author\":{\"@type\":\"Person\",\"name\":\"Alex\"},\"datePublished\":\"2026-01-10\"}</script>")
+    out.push("</head><body>")
+    out.push("<h1>Technical SEO Guide for Modern Sites</h1>")
+    out.push("<p>Technical SEO helps search engines crawl and index your pages quickly. First, check your titles and meta descriptions. Furthermore, keep your headings clear and structured.</p>")
+    out.push("<h2>What is technical SEO?</h2>")
+    out.push("<p>Technical SEO is the practice of optimizing site structure, metadata, and performance so crawlers and AI assistants understand every page accurately.</p>")
+    out.push("<ul><li>Clean canonical URLs</li><li>Structured JSON-LD schema</li><li>Fast response times</li></ul>")
+    out.push("<img src=\"/diagram.png\" alt=\"Technical SEO architecture diagram\">")
+    out.push("<p>Read our <a href=\"/sitemap-guide\">XML sitemap tutorial</a> and compare with <a href=\"https://developers.google.com/search\">Google Search Central</a>.</p>")
+    out.push("</body></html>")
+    out
+}
+
+priv fn sample_broken_html() -> str {
+    "<html><head><title>Hi</title></head><body><p>Short text without headings or meta.</p><img src=\"/a.png\"><a href=\"/x\">click here</a></body></html>"
+}
+
+test "cli_parse_check_and_options" {
+    let args: Vec<str> = [
+        "check",
+        "page.html",
+        "--keyphrase",
+        "technical seo, site speed",
+        "--synonyms",
+        "crawl optimization",
+        "--lang",
+        "en",
+        "--format",
+        "json",
+        "--verbose",
+        "--fail-on",
+        "error",
+        "--url",
+        "https://example.com/technical-seo",
+        "--note",
+        "initial audit",
+        "--project",
+        "demo",
+        "--db",
+        "/tmp/test.db",
+        "--no-save",
+    ]
+    let cmd = parse_cli_args(args)?
+    match cmd {
+        CliCommand.Check(cfg) => {
+            assert(cfg.target == "page.html")
+            assert(cfg.keyphrases.len() == 2)
+            assert(cfg.keyphrases[0] == "technical seo")
+            assert(cfg.keyphrases[1] == "site speed")
+            assert(cfg.synonyms.len() == 1)
+            assert(cfg.lang == "en")
+            assert(cfg.format == "json")
+            assert(cfg.verbose)
+            assert(cfg.fail_on == "error")
+            assert(cfg.url == "https://example.com/technical-seo")
+            assert(cfg.note == "initial audit")
+            assert(cfg.project == "demo")
+            assert(cfg.db_path == "/tmp/test.db")
+            assert(cfg.no_save)
+        },
+        _ => assert(false),
+    }
+}
+
+test "cli_parse_site_history_diff_note_help_version" {
+    let h = parse_cli_args(["--help"])?
+    assert(h is CliCommand.Help)
+
+    let v = parse_cli_args(["--version"])?
+    assert(v is CliCommand.Version)
+
+    let s = parse_cli_args(["site", "./public", "--max-pages", "10", "--format", "markdown"])?
+    match s {
+        CliCommand.Site(cfg) => {
+            assert(cfg.target == "./public")
+            assert(cfg.max_pages == 10)
+            assert(cfg.format == "markdown")
+        },
+        _ => assert(false),
+    }
+
+    let hist = parse_cli_args(["history", "index.html", "--project", "web", "--limit", "5"])?
+    match hist {
+        CliCommand.History(cfg) => {
+            assert(cfg.target == "index.html")
+            assert(cfg.project == "web")
+            assert(cfg.limit == 5)
+        },
+        _ => assert(false),
+    }
+
+    let d1 = parse_cli_args(["diff", "index.html"])?
+    match d1 {
+        CliCommand.Diff(cfg) => {
+            assert(!cfg.by_ids)
+            assert(cfg.target == "index.html")
+        },
+        _ => assert(false),
+    }
+
+    let d2 = parse_cli_args(["diff", "1", "2", "--format", "json"])?
+    match d2 {
+        CliCommand.Diff(cfg) => {
+            assert(cfg.by_ids)
+            assert(cfg.run_a == 1)
+            assert(cfg.run_b == 2)
+            assert(cfg.format == "json")
+        },
+        _ => assert(false),
+    }
+
+    let n = parse_cli_args(["note", "last", "fixed title"])?
+    match n {
+        CliCommand.Note(cfg) => {
+            assert(cfg.run_id == 0)
+            assert(cfg.note == "fixed title")
+        },
+        _ => assert(false),
+    }
+}
+
+test "cli_format_compact_json_markdown_and_diff" {
+    let opts = AuditOptions {
+        url: "https://example.com/technical-seo-guide",
+        keyphrases: ["technical seo"],
+        synonyms: [],
+        lang: "en",
+    }
+    let report = audit_html_document("good.html", sample_good_html(), opts)
+    assert(report.word_count > 30)
+    assert(report.score.seo_score > 60)
+
+    let compact = format_report(report, "compact", false)
+    assert(compact.contains("vrakhir | good.html"))
+    assert(compact.contains("SEO "))
+    assert(compact.contains("READ "))
+    assert(compact.contains("AEO "))
+
+    let json_out = format_report(report, "json", false)
+    let cursor = std.json.Cursor.new(std.bytes.of_str(json_out))
+    let wc = cursor.field("word_count")?.as_u64()?
+    assert(wc == report.word_count)
+
+    let md = format_report(report, "markdown", true)
+    assert(md.contains("# vrakhir SEO & AEO Report"))
+    assert(md.contains("## Passing Checks"))
+
+    let diff = RunDiff {
+        target: "good.html",
+        from_run_id: 1,
+        to_run_id: 2,
+        from_recorded_at: "2026-01-01T00:00:00Z",
+        to_recorded_at: "2026-01-02T00:00:00Z",
+        from_note: "before",
+        to_note: "after",
+        seo_delta: 25,
+        readability_delta: 10,
+        aeo_delta: 15,
+        errors_delta: -2,
+        warnings_delta: -1,
+        good_delta: 3,
+        fixed_checks: ["seo-h1-single", "seo-meta-description"],
+        regressed_checks: [],
+    }
+    let with_diff = format_report_with_diff(report, "compact", false, 2, .Some(diff))
+    assert(with_diff.contains("run:#2"))
+    assert(with_diff.contains("delta (run #1 -> #2): SEO +25"))
+    assert(with_diff.contains("fixed: seo-h1-single, seo-meta-description"))
+}
+
+test "cli_fetch_helpers_and_sitemap_extraction" {
+    assert(is_http_url("https://example.com/a"))
+    assert(is_http_url("http://localhost:4000"))
+    assert(!is_http_url("./index.html"))
+    assert(origin_of_url("https://example.com/blog/post?x=1") == "https://example.com")
+    assert(resolve_site_resource_url("https://example.com/blog/post", "/robots.txt") == "https://example.com/robots.txt")
+
+    let xml = "<?xml version=\"1.0\"?><urlset><url><loc>https://example.com/</loc></url><url><loc>https://example.com/a&amp;b</loc></url><url><loc>https://example.com/c</loc></url></urlset>"
+    let urls = extract_sitemap_urls(xml, 2)
+    assert(urls.len() == 2)
+    assert(urls[0] == "https://example.com/")
+    assert(urls[1] == "https://example.com/a&b")
+}
+
+test "cli_end_to_end_check_and_site_with_history" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-cli-")?
+        defer { tmp.close() catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("failed to clean temp dir") } }
+        let dir = tmp.path()
+        let flavor = std.path.host_flavor()
+        let db_path = std.path.join_in(flavor, dir, "vrakhir.db")
+        let page_path = std.path.join_in(flavor, dir, "index.html")
+        let about_path = std.path.join_in(flavor, dir, "about.html")
+
+        std.sys.write_text(page_path, sample_broken_html())?
+        let code1 = run_cli([
+            "check",
+            page_path.clone(),
+            "--db",
+            db_path.clone(),
+            "--project",
+            "testsite",
+            "--note",
+            "baseline broken",
+            "--fail-on",
+            "error",
+        ])
+        assert(code1 == 1)
+
+        std.sys.write_text(page_path, sample_good_html())?
+        let code2 = run_cli([
+            "check",
+            page_path.clone(),
+            "--keyphrase",
+            "technical seo",
+            "--db",
+            db_path.clone(),
+            "--project",
+            "testsite",
+            "--note",
+            "fixed metadata and h1",
+            "--format",
+            "json",
+        ])
+        assert(code2 == 0)
+
+        let runs = list_history(db_path, page_path, "testsite", 10)
+        assert(runs.len() == 2)
+
+        let diff_opt = diff_latest_for_target(db_path, page_path)
+        assert(diff_opt is .Some(_))
+
+        let note_code = run_cli(["note", "last", "verified after fix", "--db", db_path.clone()])
+        assert(note_code == 0)
+
+        std.sys.write_text(about_path, sample_good_html())?
+        std.sys.write_text(std.path.join_in(flavor, dir, "robots.txt"), "User-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml\n")?
+        std.sys.write_text(std.path.join_in(flavor, dir, "llms.txt"), "# Example\n> Summary\n## Docs\n- [Home](https://example.com/)\n")?
+        std.sys.write_text(std.path.join_in(flavor, dir, "sitemap.xml"), "<?xml version=\"1.0\"?><urlset><url><loc>https://example.com/</loc></url></urlset>")?
+
+        let site_code = run_cli(["site", dir.clone(), "--db", db_path.clone(), "--format", "compact"])
+        assert(site_code == 0)
+    }
+}

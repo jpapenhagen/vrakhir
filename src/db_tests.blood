@@ -1,0 +1,194 @@
+namespace vrakhir
+
+priv fn sample_report(
+    target: str,
+    seo_score: u64,
+    readability_score: u64,
+    aeo_score: u64,
+    errors: u64,
+    warnings: u64,
+    good: u64,
+    checks: Vec<CheckResult>,
+) -> AuditReport {
+    AuditReport {
+        target: target.clone(),
+        lang: "en",
+        word_count: 420,
+        score: PageScore {
+            seo_score,
+            seo_light: traffic_light_str(light_for_score(seo_score)),
+            readability_score,
+            readability_light: traffic_light_str(light_for_score(readability_score)),
+            aeo_score,
+            aeo_light: traffic_light_str(light_for_score(aeo_score)),
+            errors,
+            warnings,
+            good,
+        },
+        checks: checks.clone(),
+    }
+}
+
+test "resolve_db_path prefers explicit override" {
+    provide { std.sys.Host } {
+        let p = resolve_db_path("/custom/path/history.db")
+        assert p == "/custom/path/history.db"
+    }
+}
+
+test "init_db, save_run, and list_history round-trip with filters" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-db-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "vrakhir.db")
+
+        init_db(db_path)
+        assert std.sys.Fs.exists(db_path)?
+
+        let checks1: Vec<CheckResult> = [
+            make_check("title-missing", Category.Technical, Severity.Error, "Missing title", "No <title> tag", "Add a <title> tag"),
+            make_check("meta-desc", Category.Content, Severity.Warning, "Short meta", "Only 40 chars", "Expand to 120-160 chars"),
+            make_check("lang-attr", Category.Technical, Severity.Good, "Lang present", "html lang='en'", ""),
+        ]
+        let r1 = sample_report("https://example.com/guide", 45, 70, 50, 1, 1, 1, checks1)
+        let id1 = save_run(db_path, "acme-web", "check", "coffee guide", "initial audit with 'quotes'\nand newline", r1)
+        assert id1 == 1
+
+        let checks2: Vec<CheckResult> = [
+            make_check("title-missing", Category.Technical, Severity.Good, "Title ok", "52 chars", ""),
+            make_check("meta-desc", Category.Content, Severity.Good, "Meta ok", "145 chars", ""),
+            make_check("lang-attr", Category.Technical, Severity.Good, "Lang present", "html lang='en'", ""),
+        ]
+        let r2 = sample_report("https://example.com/about", 95, 88, 90, 0, 0, 3, checks2)
+        let id2 = save_run(db_path, "other-proj", "check", "about us", "second page", r2)
+        assert id2 == 2
+
+        let all = list_history(db_path, "", "", 10)
+        assert all.len() == 2
+        assert all[0].id == 2
+        assert all[0].project == "other-proj"
+        assert all[1].id == 1
+        assert all[1].project == "acme-web"
+        assert all[1].note == "initial audit with 'quotes'\nand newline"
+        assert all[1].keyphrases == "coffee guide"
+        assert all[1].seo_score == 45
+
+        let by_target = list_history(db_path, "https://example.com/guide", "", 10)
+        assert by_target.len() == 1
+        assert by_target[0].id == 1
+
+        let by_project = list_history(db_path, "", "other-proj", 10)
+        assert by_project.len() == 1
+        assert by_project[0].id == 2
+
+        let limited = list_history(db_path, "", "", 1)
+        assert limited.len() == 1
+        assert limited[0].id == 2
+    }
+}
+
+test "diff_latest_for_target and diff_runs compute deltas, fixed, and regressed checks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-diff-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "vrakhir.db")
+
+        let target = "https://example.com/pricing"
+
+        // Only one run -> no diff yet
+        let c1: Vec<CheckResult> = [
+            make_check("title-length", Category.Technical, Severity.Error, "Title missing", "Empty", "Add title"),
+            make_check("meta-desc", Category.Content, Severity.Warning, "Meta short", "Short", "Expand"),
+            make_check("h1-single", Category.Content, Severity.Good, "Single H1", "Ok", ""),
+            make_check("faq-schema", Category.Schema, Severity.Good, "FAQ schema", "Valid", ""),
+        ]
+        let r1 = sample_report(target, 50, 60, 40, 1, 1, 2, c1)
+        let id1 = save_run(db_path, "acme-web", "check", "pricing", "before fixes", r1)
+        assert id1 == 1
+        assert diff_latest_for_target(db_path, target).is_none()
+
+        // Second run: title-length & meta-desc fixed, h1-single regressed to warning, new-err introduced
+        let c2: Vec<CheckResult> = [
+            make_check("title-length", Category.Technical, Severity.Good, "Title ok", "48 chars", ""),
+            make_check("meta-desc", Category.Content, Severity.Good, "Meta ok", "140 chars", ""),
+            make_check("h1-single", Category.Content, Severity.Warning, "Two H1s", "Found 2", "Keep 1"),
+            make_check("faq-schema", Category.Schema, Severity.Good, "FAQ schema", "Valid", ""),
+            make_check("canonical-missing", Category.Technical, Severity.Error, "No canonical", "Missing", "Add canonical"),
+        ]
+        let r2 = sample_report(target, 82, 75, 85, 1, 1, 3, c2)
+        let id2 = save_run(db_path, "acme-web", "check", "pricing", "added title and meta", r2)
+        assert id2 == 2
+
+        let .Some(diff) = diff_latest_for_target(db_path, target) else {
+            assert false
+            return
+        }
+        assert diff.target == target
+        assert diff.from_run_id == 1
+        assert diff.to_run_id == 2
+        assert diff.from_note == "before fixes"
+        assert diff.to_note == "added title and meta"
+        assert diff.seo_delta == 32
+        assert diff.readability_delta == 15
+        assert diff.aeo_delta == 45
+        assert diff.errors_delta == 0
+        assert diff.warnings_delta == 0
+        assert diff.good_delta == 1
+
+        assert diff.fixed_checks.len() == 2
+        assert diff.fixed_checks[0] == "meta-desc"
+        assert diff.fixed_checks[1] == "title-length"
+
+        assert diff.regressed_checks.len() == 2
+        assert diff.regressed_checks[0] == "canonical-missing"
+        assert diff.regressed_checks[1] == "h1-single"
+
+        // Explicit diff_runs(id1, id2) matches
+        let .Some(explicit) = diff_runs(db_path, id1, id2) else {
+            assert false
+            return
+        }
+        assert explicit.seo_delta == 32
+        assert explicit.fixed_checks.len() == 2
+        assert explicit.regressed_checks.len() == 2
+    }
+}
+
+test "set_run_note updates specific run and latest run when id is 0" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-note-") catch {
+            std.sys.IoError { .. } => {
+                assert false
+                return
+            }
+        }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = std.path.join(tmp.path(), "vrakhir.db")
+
+        let r1 = sample_report("page-a.html", 60, 60, 60, 0, 2, 3, [])
+        let r2 = sample_report("page-b.html", 80, 80, 80, 0, 1, 4, [])
+        let id1 = save_run(db_path, "proj", "check", "", "old 1", r1)
+        let id2 = save_run(db_path, "proj", "check", "", "old 2", r2)
+
+        assert set_run_note(db_path, id1, "updated run 1") == true
+        assert set_run_note(db_path, 0, "updated latest run") == true
+        assert set_run_note(db_path, 9999, "nonexistent") == false
+
+        let rows = list_history(db_path, "", "", 10)
+        assert rows.len() == 2
+        assert rows[0].id == id2
+        assert rows[0].note == "updated latest run"
+        assert rows[1].id == id1
+        assert rows[1].note == "updated run 1"
+    }
+}

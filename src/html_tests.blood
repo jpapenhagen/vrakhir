@@ -1,0 +1,202 @@
+namespace vrakhir
+
+test "parse_document extracts metadata, social, headings, images, links, json-ld" {
+    let html = """
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+    <meta charset="utf-8">
+    <TITLE>Best Coffee &amp; Tea Guide &#39;2026&#39;</TITLE>
+    <META Name="Description" Content="Learn how to brew &quot;perfect&quot; coffee &amp; tea at home.">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://example.com/coffee-guide">
+    <meta property="og:title" content="Coffee Guide OG">
+    <meta property="og:description" content="OG Description">
+    <meta property="og:image" content="https://example.com/img/coffee.jpg">
+    <meta property="og:url" content="https://example.com/coffee-guide">
+    <meta name="twitter:card" content="summary_large_image">
+    <style>body { color: red; } .hidden { display: none; }</style>
+    <script>console.log("ignore this script text");</script>
+    <script type="application/ld+json">
+    {"@context":"https://schema.org","@type":"Article","headline":"Best Coffee Guide"}
+    </script>
+</head>
+<body>
+    <!-- header comment should not appear -->
+    <nav aria-label="Breadcrumb"><a href="/">Home</a> / Coffee</nav>
+    <h1>Ultimate Coffee Guide</h1>
+    <p>First paragraph introduces coffee brewing basics with&nbsp;precision.</p>
+    <h2>How to brew pour-over?</h2>
+    <p>Second paragraph explains water temperature and grind size.</p>
+    <ul><li>Grind beans</li><li>Boil water</li></ul>
+    <table><tr><td>Ratio</td><td>1:16</td></tr></table>
+    <img src="/img/pour.jpg" alt="Pour over coffee">
+    <img src="/img/decorative.png" alt="">
+    <img src="/img/missing-alt.png">
+    <p>Read our <a href="/tea-guide" rel="next">tea guide</a> or visit <a href="https://www.example.com/shop">our shop</a> or <a href="https://external.org/beans" rel="nofollow noopener">external beans</a>.</p>
+    <noscript>Enable JavaScript</noscript>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/coffee-guide")
+
+    assert doc.lang == "en-US"
+    assert doc.title == "Best Coffee & Tea Guide '2026'"
+    assert doc.meta_description == "Learn how to brew \"perfect\" coffee & tea at home."
+    assert doc.meta_robots == "index, follow"
+    assert doc.canonical == "https://example.com/coffee-guide"
+    assert doc.og_title == "Coffee Guide OG"
+    assert doc.og_description == "OG Description"
+    assert doc.og_image == "https://example.com/img/coffee.jpg"
+    assert doc.og_url == "https://example.com/coffee-guide"
+    assert doc.twitter_card == "summary_large_image"
+    assert doc.has_breadcrumbs == true
+    assert doc.list_count == 1
+    assert doc.table_count == 1
+
+    assert doc.headings.len() == 2
+    assert doc.headings[0].level == 1
+    assert doc.headings[0].text == "Ultimate Coffee Guide"
+    assert doc.headings[1].level == 2
+    assert doc.headings[1].text == "How to brew pour-over?"
+
+    assert doc.paragraphs.len() == 3
+    assert doc.paragraphs[0] == "First paragraph introduces coffee brewing basics with precision."
+
+    assert doc.images.len() == 3
+    assert doc.images[0].src == "/img/pour.jpg"
+    assert doc.images[0].alt == "Pour over coffee"
+    assert doc.images[0].has_alt == true
+    assert doc.images[1].has_alt == true
+    assert doc.images[1].alt == ""
+    assert doc.images[2].has_alt == false
+
+    assert doc.links.len() == 4
+    assert doc.links[0].href == "/"
+    assert doc.links[0].is_external == false
+    assert doc.links[1].href == "/tea-guide"
+    assert doc.links[1].text == "tea guide"
+    assert doc.links[1].rel == "next"
+    assert doc.links[1].is_external == false
+    assert doc.links[2].href == "https://www.example.com/shop"
+    assert doc.links[2].is_external == false
+    assert doc.links[3].href == "https://external.org/beans"
+    assert doc.links[3].rel == "nofollow noopener"
+    assert doc.links[3].is_external == true
+
+    assert doc.json_ld_blocks.len() == 1
+    assert doc.json_ld_blocks[0].contains("\"@type\":\"Article\"")
+
+    assert !doc.body_text.contains("console.log")
+    assert !doc.body_text.contains("color: red")
+    assert !doc.body_text.contains("header comment")
+    assert !doc.body_text.contains("Enable JavaScript")
+    assert doc.body_text.contains("Ultimate Coffee Guide")
+    assert doc.body_text.contains("Grind beans")
+    assert doc.section_word_counts.len() >= 2
+}
+
+test "parse_document handles single quotes, unquoted attrs, and Spanish entities" {
+    let html = "<HTML lang=es><head><title>&iquest;C&oacute;mo comprar casa en Espa&ntilde;a?</title><meta name='description' content='Gu&#237;a r&#xE1;pida &amp; clara'></head><body><h1>Gu&iacute;a de vivienda</h1><p>Texto &lt;seguro&gt; y directo.</p></body></html>"
+    let doc = parse_document(html, "")
+
+    assert doc.lang == "es"
+    assert doc.title == "¿Cómo comprar casa en España?"
+    assert doc.meta_description == "Guía rápida & clara"
+    assert doc.headings.len() == 1
+    assert doc.headings[0].text == "Guía de vivienda"
+    assert doc.paragraphs.len() == 1
+    assert doc.paragraphs[0] == "Texto <seguro> y directo."
+    assert doc.has_breadcrumbs == false
+}
+
+test "parse_document detects breadcrumbs via JSON-LD and class" {
+    let html_ld = """
+<html><head>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[]}</script>
+</head><body><p>Hello</p></body></html>
+"""
+    let doc_ld = parse_document(html_ld, "https://site.test/page")
+    assert doc_ld.has_breadcrumbs == true
+
+    let html_cls = "<div class=\"site-breadcrumbs\"><a href=\"/\">Home</a></div><p>Body</p>"
+    let doc_cls = parse_document(html_cls, "https://site.test/page")
+    assert doc_cls.has_breadcrumbs == true
+}
+
+test "parse_document handles empty html, fragments, and nested link in heading" {
+    let empty_doc = parse_document("", "")
+    assert empty_doc.title == ""
+    assert empty_doc.body_text == ""
+    assert empty_doc.headings.len() == 0
+    assert empty_doc.paragraphs.len() == 0
+
+    let frag = "<h2><a href=\"/section\">Section Title</a></h2><p>Unclosed paragraph"
+    let doc = parse_document(frag, "https://example.com")
+    assert doc.headings.len() == 1
+    assert doc.headings[0].level == 2
+    assert doc.headings[0].text == "Section Title"
+    assert doc.links.len() == 1
+    assert doc.links[0].href == "/section"
+    assert doc.links[0].text == "Section Title"
+    assert doc.paragraphs.len() == 1
+    assert doc.paragraphs[0] == "Unclosed paragraph"
+}
+
+test "model types serialize cleanly to JSON and helpers work" {
+    let check = make_check(
+        "title-length",
+        Category.Technical,
+        Severity.Warning,
+        "Title too short",
+        "Title has 12 characters.",
+        "Expand title to 30-60 characters.",
+    )
+    let score = PageScore {
+        seo_score: 85,
+        seo_light: traffic_light_str(light_for_score(85)),
+        readability_score: 65,
+        readability_light: traffic_light_str(light_for_score(65)),
+        aeo_score: 40,
+        aeo_light: traffic_light_str(light_for_score(40)),
+        errors: 1,
+        warnings: 1,
+        good: 10,
+    }
+    assert score.seo_light == "green"
+    assert score.readability_light == "orange"
+    assert score.aeo_light == "red"
+
+    let report = AuditReport {
+        target: "https://example.com/post",
+        lang: "en",
+        word_count: count_words("one two   three\nfour"),
+        score: move score,
+        checks: [move check],
+    }
+    assert report.word_count == 4
+
+    let encoded = std.json.encode(report)
+    assert encoded.contains("\"target\":\"https://example.com/post\"")
+    assert encoded.contains("\"seo_light\":\"green\"")
+    assert encoded.contains("\"id\":\"title-length\"")
+}
+
+test "parse_document handles literal multi-byte UTF-8 right after tags" {
+    let html = "<html lang=\"es\"><head><title>Guía</title></head><body><h1>Cómo</h1><p>Cómo comprar casa en España sin estrés.</p></body></html>"
+    let doc = parse_document(html, "https://ejemplo.bo/guia")
+    assert doc.lang == "es"
+    assert doc.title == "Guía"
+    assert doc.headings.len() == 1
+    assert doc.headings[0].text == "Cómo"
+    assert doc.paragraphs.len() == 1
+    assert doc.paragraphs[0] == "Cómo comprar casa en España sin estrés."
+}
+
+test "extract_host normalizes scheme, www, port, and relative urls" {
+    assert extract_host("https://www.Example.COM:8443/path?a=1") == "example.com"
+    assert extract_host("http://blog.example.com/post") == "blog.example.com"
+    assert extract_host("//cdn.example.com/a.js") == "cdn.example.com"
+    assert extract_host("/relative/path") == ""
+    assert extract_host("#anchor") == ""
+}

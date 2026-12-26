@@ -1,0 +1,699 @@
+namespace vrakhir
+
+priv fn is_question_heading(text: str) -> bool {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    if trimmed.ends_with("?") || trimmed.starts_with("¿") {
+        return true
+    }
+    let low = to_ascii_lower(trimmed)
+    low.starts_with("how ")
+        || low.starts_with("what ")
+        || low.starts_with("why ")
+        || low.starts_with("when ")
+        || low.starts_with("where ")
+        || low.starts_with("who ")
+        || low.starts_with("which ")
+        || low.starts_with("can ")
+        || low.starts_with("does ")
+        || low.starts_with("do ")
+        || low.starts_with("is ")
+        || low.starts_with("are ")
+        || low.starts_with("should ")
+        || low.starts_with("como ")
+        || low.starts_with("cómo ")
+        || low.starts_with("que ")
+        || low.starts_with("qué ")
+        || low.starts_with("por que ")
+        || low.starts_with("por qué ")
+        || low.starts_with("cuando ")
+        || low.starts_with("cuándo ")
+        || low.starts_with("donde ")
+        || low.starts_with("dónde ")
+        || low.starts_with("cual ")
+        || low.starts_with("cuál ")
+        || low.starts_with("cuanto ")
+        || low.starts_with("cuánto ")
+}
+
+priv fn has_faq_or_howto_schema(json_ld_blocks: Vec<str>) -> bool {
+    for block in json_ld_blocks {
+        if block.contains("\"FAQPage\"")
+            || block.contains("\"HowTo\"")
+            || block.contains("\"QAPage\"")
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn run_page_aeo_checks(doc: HtmlDocument) -> Vec<CheckResult> {
+    let results: Vec<CheckResult> = []
+
+    // 1. Direct-answer & question-heading readiness
+    let question_headings: u64 = 0
+    for h in doc.headings {
+        if is_question_heading(h.text) {
+            question_headings += 1
+        }
+    }
+    let concise_answers: u64 = 0
+    for p in doc.paragraphs {
+        let wc = count_words(p)
+        if wc >= 15 && wc <= 80 {
+            concise_answers += 1
+        }
+    }
+    if question_headings > 0 && concise_answers > 0 {
+        results.push(make_check(
+            "aeo-direct-answers",
+            Category.Aeo,
+            Severity.Good,
+            "Page is structured for direct answers",
+            "Found $question_headings question-shaped heading(s) and $concise_answers concise answer paragraph(s) (15-80 words).",
+            "",
+        ))
+    } else if question_headings == 0 && concise_answers == 0 {
+        results.push(make_check(
+            "aeo-direct-answers",
+            Category.Aeo,
+            Severity.Warning,
+            "Missing question headings and concise direct answers",
+            "Found 0 question-shaped headings and 0 concise 15-80 word answer paragraphs.",
+            "Add question-shaped H2/H3 headings followed immediately by a concise 40-60 word direct answer.",
+        ))
+    } else if question_headings == 0 {
+        results.push(make_check(
+            "aeo-direct-answers",
+            Category.Aeo,
+            Severity.Warning,
+            "No question-shaped headings for answer engines",
+            "Found $concise_answers concise paragraph(s) but 0 question-shaped headings.",
+            "Frame key FAQ or how-to sections with natural question headings (e.g. 'How does ... work?').",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-direct-answers",
+            Category.Aeo,
+            Severity.Warning,
+            "Question headings lack concise direct-answer paragraphs",
+            "Found $question_headings question heading(s) but no 15-80 word summary paragraphs.",
+            "Follow each question heading with a direct, self-contained 40-60 word answer paragraph.",
+        ))
+    }
+
+    // 2. FAQPage / HowTo schema presence
+    if has_faq_or_howto_schema(doc.json_ld_blocks) {
+        results.push(make_check(
+            "aeo-schema-qa",
+            Category.Aeo,
+            Severity.Good,
+            "Answer-engine schema (FAQPage/HowTo) present",
+            "Detected FAQPage, HowTo, or QAPage JSON-LD structured data.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-schema-qa",
+            Category.Aeo,
+            Severity.Warning,
+            "No FAQPage or HowTo JSON-LD schema found",
+            "Page has ${doc.json_ld_blocks.len()} JSON-LD block(s), none declaring FAQPage or HowTo.",
+            "Add FAQPage or HowTo JSON-LD schema if the page answers common questions or gives step-by-step instructions.",
+        ))
+    }
+
+    // 3. Structured lists and tables for AI extractability
+    if doc.list_count > 0 || doc.table_count > 0 {
+        results.push(make_check(
+            "aeo-structured-elements",
+            Category.Aeo,
+            Severity.Good,
+            "Structured lists or tables present",
+            "Found ${doc.list_count} list(s) and ${doc.table_count} table(s) for easy AI extraction.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-structured-elements",
+            Category.Aeo,
+            Severity.Warning,
+            "No lists or tables for structured extraction",
+            "Found 0 lists (<ul>/<ol>) and 0 tables (<table>).",
+            "Summarize key takeaways, steps, or comparisons in bullet lists or HTML tables.",
+        ))
+    }
+
+    // 4. <html lang> attribute
+    let lang_trimmed = doc.lang.trim()
+    if !lang_trimmed.is_empty() {
+        results.push(make_check(
+            "aeo-html-lang",
+            Category.Aeo,
+            Severity.Good,
+            "HTML language attribute declared",
+            "<html lang=\"$lang_trimmed\"> helps answer engines identify page language.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-html-lang",
+            Category.Aeo,
+            Severity.Error,
+            "Missing <html lang> attribute",
+            "The <html> tag does not declare a lang attribute.",
+            "Add lang=\"en\" or lang=\"es\" (or regional code like es-MX) to the <html> element.",
+        ))
+    }
+
+    // 5. Clean semantic heading outline
+    let h1_count: u64 = 0
+    let sub_count: u64 = 0
+    let skipped = false
+    let prev_level: u8 = 0
+    for h in doc.headings {
+        if h.level == 1 {
+            h1_count += 1
+        } else {
+            sub_count += 1
+        }
+        if prev_level > 0 && h.level > prev_level + 1 {
+            skipped = true
+        }
+        prev_level = h.level
+    }
+    if doc.headings.is_empty() {
+        results.push(make_check(
+            "aeo-semantic-headings",
+            Category.Aeo,
+            Severity.Error,
+            "No semantic headings found",
+            "Document has 0 headings (H1-H6).",
+            "Add a clear H1 topic heading and H2/H3 subheadings to outline the page.",
+        ))
+    } else if h1_count == 1 && sub_count > 0 && !skipped {
+        results.push(make_check(
+            "aeo-semantic-headings",
+            Category.Aeo,
+            Severity.Good,
+            "Clean semantic heading hierarchy",
+            "Document has 1 H1 and $sub_count subheading(s) with no skipped levels.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-semantic-headings",
+            Category.Aeo,
+            Severity.Warning,
+            "Heading hierarchy could be cleaner for AEO",
+            "Found $h1_count H1(s), $sub_count subheading(s), skipped levels: $skipped.",
+            "Use exactly one H1 followed by sequential H2/H3 subheadings without skipping levels.",
+        ))
+    }
+
+    results
+}
+
+priv struct RobotsRule {
+    is_allow: bool,
+    path: str,
+}
+
+priv struct RobotsGroup {
+    agents: Vec<str>,
+    rules: Vec<RobotsRule>,
+}
+
+priv fn strip_robots_comment(line: str) -> str {
+    let idx = line.find("#") catch { NotFound { .. } => line.len() }
+    line[0..idx].trim()
+}
+
+priv fn parse_robots_groups(content: str) -> Vec<RobotsGroup> {
+    let groups: Vec<RobotsGroup> = []
+    let cur_agents: Vec<str> = []
+    let cur_rules: Vec<RobotsRule> = []
+    let seen_rule = false
+
+    let lines = content.lines()
+    for raw in lines {
+        let line = strip_robots_comment(raw)
+        if line.is_empty() {
+            continue
+        }
+        let colon = line.find(":") catch { NotFound { .. } => line.len() }
+        if colon >= line.len() {
+            continue
+        }
+        let key = to_ascii_lower(line[0..colon].trim())
+        let val = line[(colon + 1)..line.len()].trim()
+
+        if key == "user-agent" {
+            if seen_rule && !cur_agents.is_empty() {
+                groups.push(RobotsGroup { agents: move cur_agents, rules: move cur_rules })
+                cur_agents = []
+                cur_rules = []
+                seen_rule = false
+            }
+            if !val.is_empty() {
+                cur_agents.push(to_ascii_lower(val))
+            }
+        } else if key == "disallow" {
+            seen_rule = true
+            cur_rules.push(RobotsRule { is_allow: false, path: move val })
+        } else if key == "allow" {
+            seen_rule = true
+            cur_rules.push(RobotsRule { is_allow: true, path: move val })
+        }
+    }
+
+    if !cur_agents.is_empty() {
+        groups.push(RobotsGroup { agents: move cur_agents, rules: move cur_rules })
+    }
+    groups
+}
+
+priv fn eval_rules_for_root(rules: Vec<RobotsRule>) -> bool {
+    // Returns true if "/" is allowed, false if blocked.
+    // RFC 9309: longest matching path wins; on tie, Allow wins.
+    let best_len: u64 = 0
+    let allowed = true
+    for r in rules {
+        if r.path.is_empty() {
+            // Empty Disallow means allow all; ignore as a blocking rule
+            continue
+        }
+        if r.path == "/" || r.path == "/*" {
+            let plen = r.path.len()
+            if plen > best_len || (plen == best_len && r.is_allow) {
+                best_len = plen
+                allowed = r.is_allow
+            }
+        }
+    }
+    allowed
+}
+
+priv fn is_crawler_allowed(groups: Vec<RobotsGroup>, bot_name: str) -> bool {
+    let target = to_ascii_lower(bot_name)
+    let specific_rules: Vec<RobotsRule> = []
+    let found_specific = false
+    let wildcard_rules: Vec<RobotsRule> = []
+    let found_wildcard = false
+
+    for g in groups {
+        let matches_target = false
+        let matches_wild = false
+        for a in g.agents {
+            if a == target {
+                matches_target = true
+            } else if a == "*" {
+                matches_wild = true
+            }
+        }
+        if matches_target {
+            found_specific = true
+            for r in g.rules {
+                specific_rules.push(RobotsRule { is_allow: r.is_allow, path: r.path.clone() })
+            }
+        }
+        if matches_wild {
+            found_wildcard = true
+            for r in g.rules {
+                wildcard_rules.push(RobotsRule { is_allow: r.is_allow, path: r.path.clone() })
+            }
+        }
+    }
+
+    if found_specific {
+        eval_rules_for_root(specific_rules)
+    } else if found_wildcard {
+        eval_rules_for_root(wildcard_rules)
+    } else {
+        true
+    }
+}
+
+pub fn check_robots_txt(content: str) -> Vec<CheckResult> {
+    let results: Vec<CheckResult> = []
+    if content.trim().is_empty() {
+        results.push(make_check(
+            "aeo-robots-present",
+            Category.Aeo,
+            Severity.Warning,
+            "robots.txt is empty or missing",
+            "No robots.txt directives were found.",
+            "Publish a /robots.txt that allows search and AI crawlers and declares your Sitemap URL.",
+        ))
+        return results
+    }
+
+    let groups = parse_robots_groups(content)
+    let bots: Vec<str> = [
+        "GPTBot",
+        "OAI-SearchBot",
+        "ClaudeBot",
+        "PerplexityBot",
+        "Google-Extended",
+        "CCBot",
+    ]
+    let bot_ids: Vec<str> = [
+        "aeo-robots-gptbot",
+        "aeo-robots-oai-searchbot",
+        "aeo-robots-claudebot",
+        "aeo-robots-perplexitybot",
+        "aeo-robots-google-extended",
+        "aeo-robots-ccbot",
+    ]
+
+    let blocked_count: u64 = 0
+    for i in 0..bots.len() {
+        let bot = bots[i]
+        let cid = bot_ids[i]
+        let ok = is_crawler_allowed(groups, bot)
+        if ok {
+            results.push(make_check(
+                cid,
+                Category.Aeo,
+                Severity.Good,
+                "$bot is allowed in robots.txt",
+                "Root path '/' is accessible to $bot.",
+                "",
+            ))
+        } else {
+            blocked_count += 1
+            results.push(make_check(
+                cid,
+                Category.Aeo,
+                Severity.Warning,
+                "$bot is blocked in robots.txt",
+                "robots.txt disallows '/' for $bot.",
+                "Remove 'Disallow: /' for $bot (or add 'Allow: /') if you want visibility in this AI engine.",
+            ))
+        }
+    }
+
+    // Check for Sitemap: directive
+    let sitemap_count: u64 = 0
+    for raw in content.lines() {
+        let line = strip_robots_comment(raw)
+        let low = to_ascii_lower(line)
+        if low.starts_with("sitemap:") {
+            let val = line[8..line.len()].trim()
+            if !val.is_empty() {
+                sitemap_count += 1
+            }
+        }
+    }
+
+    if sitemap_count > 0 {
+        results.push(make_check(
+            "aeo-robots-sitemap",
+            Category.Aeo,
+            Severity.Good,
+            "Sitemap directive declared in robots.txt",
+            "Found $sitemap_count Sitemap directive(s) in robots.txt ($blocked_count AI crawler(s) blocked).",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-robots-sitemap",
+            Category.Aeo,
+            Severity.Warning,
+            "Missing Sitemap directive in robots.txt",
+            "No 'Sitemap:' directive found in robots.txt.",
+            "Add 'Sitemap: https://yourdomain.com/sitemap.xml' to robots.txt.",
+        ))
+    }
+
+    results
+}
+
+priv fn line_has_markdown_link(line: str) -> bool {
+    let open_b = line.find("[") catch { NotFound { .. } => return false }
+    let close_b = line.find_from("](", open_b + 1) catch { NotFound { .. } => return false }
+    if close_b <= open_b + 1 {
+        return false
+    }
+    let close_p = line.find_from(")", close_b + 2) catch { NotFound { .. } => return false }
+    close_p > close_b + 2
+}
+
+pub fn check_llms_txt(content: str) -> Vec<CheckResult> {
+    let results: Vec<CheckResult> = []
+    if content.trim().is_empty() {
+        results.push(make_check(
+            "aeo-llms-present",
+            Category.Aeo,
+            Severity.Warning,
+            "llms.txt is empty or missing",
+            "No /llms.txt file content was found.",
+            "Create /llms.txt with an H1 title, a blockquote summary, and H2 sections listing key markdown links.",
+        ))
+        return results
+    }
+
+    let has_h1 = false
+    let has_blockquote = false
+    let h2_count: u64 = 0
+    let link_count: u64 = 0
+    let links_under_h2: u64 = 0
+    let in_h2 = false
+
+    for raw in content.lines() {
+        let line = raw.trim()
+        if line.is_empty() {
+            continue
+        }
+        if line.starts_with("# ") && line.len() > 2 {
+            has_h1 = true
+        } else if line.starts_with(">") && line.len() > 1 {
+            if !line[1..line.len()].trim().is_empty() {
+                has_blockquote = true
+            }
+        } else if line.starts_with("## ") && line.len() > 3 {
+            h2_count += 1
+            in_h2 = true
+        } else if line_has_markdown_link(line) {
+            link_count += 1
+            if in_h2 {
+                links_under_h2 += 1
+            }
+        }
+    }
+
+    if has_h1 {
+        results.push(make_check(
+            "aeo-llms-h1",
+            Category.Aeo,
+            Severity.Good,
+            "llms.txt has H1 title",
+            "Found a top-level '# Title' heading.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-llms-h1",
+            Category.Aeo,
+            Severity.Error,
+            "llms.txt is missing an H1 title",
+            "No '# Title' heading found in llms.txt.",
+            "Start llms.txt with '# Your Site Name'.",
+        ))
+    }
+
+    if has_blockquote {
+        results.push(make_check(
+            "aeo-llms-summary",
+            Category.Aeo,
+            Severity.Good,
+            "llms.txt has blockquote summary",
+            "Found a '> summary' description block.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-llms-summary",
+            Category.Aeo,
+            Severity.Warning,
+            "llms.txt is missing a blockquote summary",
+            "No '> ...' blockquote summary found.",
+            "Add a concise '> One-sentence summary of your site' right below the H1 title.",
+        ))
+    }
+
+    if h2_count > 0 && links_under_h2 > 0 {
+        results.push(make_check(
+            "aeo-llms-sections",
+            Category.Aeo,
+            Severity.Good,
+            "llms.txt has H2 sections with markdown links",
+            "Found $h2_count H2 section(s) and $links_under_h2 structured markdown link(s).",
+            "",
+        ))
+    } else if h2_count > 0 || link_count > 0 {
+        results.push(make_check(
+            "aeo-llms-sections",
+            Category.Aeo,
+            Severity.Warning,
+            "llms.txt sections or links are incomplete",
+            "Found $h2_count H2 section(s) and $link_count total markdown link(s) ($links_under_h2 under H2).",
+            "Group key pages under '## Section' headings using '- [Page Title](https://...) : short note' format.",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-llms-sections",
+            Category.Aeo,
+            Severity.Error,
+            "llms.txt has no H2 sections or markdown links",
+            "Found 0 H2 sections and 0 markdown links.",
+            "Add '## Docs' or '## Key Pages' sections containing '[Title](url)' links.",
+        ))
+    }
+
+    results
+}
+
+priv fn extract_xml_locs(content: str) -> Vec<str> {
+    let locs: Vec<str> = []
+    let lower = to_ascii_lower(content)
+    let n = lower.len()
+    let i: u64 = 0
+    while i < n {
+        let open = lower.find_from("<loc", i) catch { NotFound { .. } => break }
+        let gt = lower.find_from(">", open + 4) catch { NotFound { .. } => break }
+        let close = lower.find_from("</loc>", gt + 1) catch { NotFound { .. } => break }
+        let raw = content[(gt + 1)..close].trim()
+        let decoded = decode_html_entities(raw)
+        if !decoded.is_empty() {
+            locs.push(move decoded)
+        }
+        i = close + 6
+    }
+    locs
+}
+
+priv fn normalize_url_for_match(url: str) -> str {
+    let trimmed = url.trim()
+    let n = trimmed.len()
+    if n > 1 && trimmed.ends_with("/") {
+        trimmed[0..(n - 1)].clone()
+    } else {
+        trimmed
+    }
+}
+
+pub fn check_sitemap_xml(content: str, target_url: str) -> Vec<CheckResult> {
+    let results: Vec<CheckResult> = []
+    if content.trim().is_empty() {
+        results.push(make_check(
+            "aeo-sitemap-valid",
+            Category.Aeo,
+            Severity.Error,
+            "Sitemap XML is empty or missing",
+            "No XML sitemap content was provided.",
+            "Generate and serve a valid XML sitemap at /sitemap.xml.",
+        ))
+        return results
+    }
+
+    let lower = to_ascii_lower(content)
+    let is_urlset = lower.contains("<urlset") && lower.contains("</urlset>")
+    let is_index = lower.contains("<sitemapindex") && lower.contains("</sitemapindex>")
+
+    if is_urlset {
+        results.push(make_check(
+            "aeo-sitemap-valid",
+            Category.Aeo,
+            Severity.Good,
+            "Valid XML sitemap (<urlset>)",
+            "Detected a well-formed <urlset> XML sitemap.",
+            "",
+        ))
+    } else if is_index {
+        results.push(make_check(
+            "aeo-sitemap-valid",
+            Category.Aeo,
+            Severity.Good,
+            "Valid XML sitemap index (<sitemapindex>)",
+            "Detected a well-formed <sitemapindex> XML document.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-sitemap-valid",
+            Category.Aeo,
+            Severity.Error,
+            "Invalid XML sitemap root element",
+            "Expected <urlset>...</urlset> or <sitemapindex>...</sitemapindex>.",
+            "Serve a standards-compliant XML sitemap using the sitemaps.org 0.9 schema.",
+        ))
+        return results
+    }
+
+    let locs = extract_xml_locs(content)
+    let count = locs.len()
+    if count > 0 {
+        results.push(make_check(
+            "aeo-sitemap-entries",
+            Category.Aeo,
+            Severity.Good,
+            "Sitemap contains URL entries",
+            "Found $count <loc> entry(ies) in sitemap.",
+            "",
+        ))
+    } else {
+        results.push(make_check(
+            "aeo-sitemap-entries",
+            Category.Aeo,
+            Severity.Error,
+            "Sitemap contains no <loc> entries",
+            "Found 0 <loc> URLs in sitemap.",
+            "Populate the sitemap with canonical indexable page URLs inside <loc> tags.",
+        ))
+    }
+
+    let target_norm = normalize_url_for_match(target_url)
+    if !target_norm.is_empty() {
+        let found = for loc in locs {
+            if normalize_url_for_match(loc) == target_norm {
+                break true
+            }
+        } else {
+            false
+        }
+        if found {
+            results.push(make_check(
+                "aeo-sitemap-target",
+                Category.Aeo,
+                Severity.Good,
+                "Target URL is listed in sitemap",
+                "Found '$target_norm' in sitemap <loc> entries.",
+                "",
+            ))
+        } else if is_index {
+            results.push(make_check(
+                "aeo-sitemap-target",
+                Category.Aeo,
+                Severity.Warning,
+                "Target URL not directly in sitemap index",
+                "Sitemap is a <sitemapindex> with $count child sitemap(s); '$target_norm' was not listed directly.",
+                "Verify that '$target_norm' appears inside one of the child sitemaps.",
+            ))
+        } else {
+            results.push(make_check(
+                "aeo-sitemap-target",
+                Category.Aeo,
+                Severity.Warning,
+                "Target URL missing from sitemap",
+                "'$target_norm' was not found among $count sitemap <loc> entry(ies).",
+                "Add the canonical URL '$target_norm' to your XML sitemap.",
+            ))
+        }
+    }
+
+    results
+}

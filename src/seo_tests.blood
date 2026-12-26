@@ -1,0 +1,452 @@
+namespace vrakhir
+
+priv fn seo_find_check(checks: Vec<CheckResult>, id: str) -> Option<CheckResult> {
+    for c in checks {
+        if c.id == id {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn seo_repeat_sentence(sentence: str, times: u64) -> str {
+    let out = ""
+    for _i in 0..times {
+        out.push(sentence)
+        out.push(" ")
+    }
+    out
+}
+
+test "run_seo_checks passes on a well-optimized English page" {
+    let filler = seo_repeat_sentence(
+        "Pour over brewing brings clarity, aroma, and clean flavor to every morning cup when water temperature and grind consistency stay steady.",
+        18,
+    )
+    let html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Specialty Coffee Brewing Guide for Home Baristas</title>
+    <meta name="description" content="Learn specialty coffee brewing techniques, grind ratios, and water temperatures to make cafe-quality pour over coffee at home every single day.">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://example.com/specialty-coffee-brewing">
+    <meta property="og:title" content="Specialty Coffee Brewing Guide">
+    <meta property="og:description" content="Brew better coffee at home.">
+    <meta property="og:image" content="https://example.com/img/coffee.jpg">
+    <meta property="og:url" content="https://example.com/specialty-coffee-brewing">
+    <meta name="twitter:card" content="summary_large_image">
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "Article",
+        "headline": "Specialty Coffee Brewing Guide for Home Baristas",
+        "author": {"@type": "Person", "name": "Jane Doe"},
+        "datePublished": "2026-01-15",
+        "image": "https://example.com/img/coffee.jpg"
+    }
+    </script>
+</head>
+<body>
+    <h1>Specialty Coffee Brewing Guide</h1>
+    <p>Mastering specialty coffee brewing starts with freshly roasted beans, filtered water, and a reliable burr grinder.</p>
+    <h2>Best Equipment for Specialty Coffee Brewing</h2>
+    <p>${filler}</p>
+    <h3>Water Ratio and Grind Size</h3>
+    <p>Weigh your coffee beans carefully and track extraction time for repeatable results with gooseneck kettles.</p>
+    <img src="/img/pour.jpg" alt="Specialty coffee brewing with a glass dripper">
+    <p>Explore our <a href="/grinder-guide">burr grinder comparison</a> and read the <a href="https://sca.coffee/research">SCA brewing standards</a>.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/specialty-coffee-brewing")
+    let opts = AuditOptions {
+        url: "https://example.com/specialty-coffee-brewing",
+        keyphrases: ["specialty coffee brewing", "burr grinder", "water ratio"],
+        synonyms: ["pour over coffee"],
+        lang: "en",
+    }
+    let checks = run_seo_checks(doc, opts)
+    let score = score_checks(checks)
+
+    assert score.errors == 0
+    assert score.seo_score >= 90
+    assert score.seo_light == "green"
+
+    let .Some(c_title) = seo_find_check(checks, "seo-title-length") else {
+        assert false
+        return
+    }
+    assert c_title.severity == "good"
+
+    let .Some(c_kp) = seo_find_check(checks, "seo-title-keyphrase") else {
+        assert false
+        return
+    }
+    assert c_kp.severity == "good"
+
+    let .Some(c_sec) = seo_find_check(checks, "seo-secondary-keyphrases") else {
+        assert false
+        return
+    }
+    assert c_sec.severity == "good"
+
+    let .Some(c_schema) = seo_find_check(checks, "seo-schema-valid") else {
+        assert false
+        return
+    }
+    assert c_schema.severity == "good"
+}
+
+test "run_seo_checks catches critical SEO errors and warnings on broken page" {
+    let html = """
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="canonical" href="/relative-canonical">
+    <script type="application/ld+json">{broken json</script>
+</head>
+<body>
+    <h2>No H1 here</h2>
+    <h4>Skipped from H2 to H4</h4>
+    <p>Short text only.</p>
+    <img src="/a.jpg">
+    <p><a href="/other">Click here</a> and <a href="/more">leer más</a></p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/Bad_Slug?ref=123")
+    let opts = AuditOptions {
+        url: "https://example.com/Bad_Slug?ref=123",
+        keyphrases: ["solar panels"],
+        synonyms: [],
+        lang: "en",
+    }
+    let checks = run_seo_checks(doc, opts)
+    let score = score_checks(checks)
+
+    assert score.errors >= 5
+    assert score.seo_light == "red"
+
+    let .Some(c_title) = seo_find_check(checks, "seo-title-present") else {
+        assert false
+        return
+    }
+    assert c_title.severity == "error"
+
+    let .Some(c_desc) = seo_find_check(checks, "seo-meta-description") else {
+        assert false
+        return
+    }
+    assert c_desc.severity == "error"
+
+    let .Some(c_robots) = seo_find_check(checks, "seo-meta-robots") else {
+        assert false
+        return
+    }
+    assert c_robots.severity == "error"
+
+    let .Some(c_canon) = seo_find_check(checks, "seo-canonical") else {
+        assert false
+        return
+    }
+    assert c_canon.severity == "error"
+
+    let .Some(c_h1) = seo_find_check(checks, "seo-h1-single") else {
+        assert false
+        return
+    }
+    assert c_h1.severity == "error"
+
+    let .Some(c_hier) = seo_find_check(checks, "seo-heading-hierarchy") else {
+        assert false
+        return
+    }
+    assert c_hier.severity == "warning"
+
+    let .Some(c_slug) = seo_find_check(checks, "seo-url-slug") else {
+        assert false
+        return
+    }
+    assert c_slug.severity == "warning"
+
+    let .Some(c_anchors) = seo_find_check(checks, "seo-generic-anchors") else {
+        assert false
+        return
+    }
+    assert c_anchors.severity == "warning"
+
+    let .Some(c_schema) = seo_find_check(checks, "seo-schema-valid") else {
+        assert false
+        return
+    }
+    assert c_schema.severity == "error"
+}
+
+test "run_seo_checks supports Spanish diacritics, synonyms, and density bounds" {
+    let filler = seo_repeat_sentence(
+        "El mercado inmobiliario local ofrece diversas opciones de financiamiento bancario con tasas competitivas para familias jovenes.",
+        22,
+    )
+    let html = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <title>Guía completa de préstamo hipotecario para tu hogar 2026</title>
+    <meta name="description" content="Compara requisitos, tasas y cuotas de hipoteca residencial en los principales bancos antes de comprar tu primera casa.">
+    <link rel="canonical" href="https://example.com/hipoteca-residencial">
+    <meta property="og:title" content="Hipoteca residencial">
+    <meta property="og:description" content="Guía práctica">
+    <meta property="og:image" content="https://example.com/og.jpg">
+    <meta property="og:url" content="https://example.com/hipoteca-residencial">
+    <meta name="twitter:card" content="summary">
+</head>
+<body>
+    <h1>Requisitos de la Hipoteca Residencial</h1>
+    <p>Solicitar un préstamo hipotecario exige planificar tu cuota inicial y revisar la tasa de referencia.</p>
+    <h2>Cómo calcular tu hipoteca residencial</h2>
+    <p>${filler}</p>
+    <img src="/casa.jpg" alt="Familia revisando una hipoteca residencial">
+    <p>Consulta <a href="/bancos">tasas por banco</a> o lee la <a href="https://example.org/guia">guía oficial</a>.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/hipoteca-residencial")
+    let opts = AuditOptions {
+        url: "https://example.com/hipoteca-residencial",
+        keyphrases: ["hipoteca residencial"],
+        synonyms: ["prestamo hipotecario"],
+        lang: "es",
+    }
+    let checks = run_seo_checks(doc, opts)
+
+    // Synonym in title should pass
+    let .Some(c_title_kp) = seo_find_check(checks, "seo-title-keyphrase") else {
+        assert false
+        return
+    }
+    assert c_title_kp.severity == "good"
+
+    // Diacritic-folded keyphrase in H1 and meta description should pass
+    let .Some(c_h1_kp) = seo_find_check(checks, "seo-h1-keyphrase") else {
+        assert false
+        return
+    }
+    assert c_h1_kp.severity == "good"
+
+    let .Some(c_desc_kp) = seo_find_check(checks, "seo-meta-description-keyphrase") else {
+        assert false
+        return
+    }
+    assert c_desc_kp.severity == "good"
+
+    // Synonym in first paragraph should pass
+    let .Some(c_intro) = seo_find_check(checks, "seo-keyphrase-intro") else {
+        assert false
+        return
+    }
+    assert c_intro.severity == "good"
+
+    // Density should be balanced (around 2.0%)
+    let .Some(c_dens) = seo_find_check(checks, "seo-keyphrase-density") else {
+        assert false
+        return
+    }
+    assert c_dens.severity == "good"
+}
+
+test "run_seo_checks flags wide title pixel width, late keyphrase, and keyword stuffing" {
+    let stuffed = seo_repeat_sentence("best widgets best widgets best widgets", 25)
+    let html = """
+<html lang="en">
+<head>
+    <title>WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW best widgets</title>
+    <meta name="description" content="A medium length description that explains everything about our catalog and how to pick the best widgets for your workshop project.">
+</head>
+<body>
+    <h1>Catalog</h1>
+    <p>${stuffed}</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/catalog")
+    let opts = AuditOptions {
+        url: "https://example.com/catalog",
+        keyphrases: ["best widgets"],
+        synonyms: [],
+        lang: "en",
+    }
+    let checks = run_seo_checks(doc, opts)
+
+    let .Some(c_px) = seo_find_check(checks, "seo-title-pixel-width") else {
+        assert false
+        return
+    }
+    assert c_px.severity == "warning"
+
+    let .Some(c_pos) = seo_find_check(checks, "seo-title-keyphrase") else {
+        assert false
+        return
+    }
+    assert c_pos.severity == "warning"
+
+    let .Some(c_dens) = seo_find_check(checks, "seo-keyphrase-density") else {
+        assert false
+        return
+    }
+    assert c_dens.severity == "warning"
+}
+
+test "JSON-LD validation supports @graph and checks required fields for multiple types" {
+    let html = """
+<html lang="en">
+<head>
+    <title>Property Listing with Full Structured Data</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "WebSite", "name": "Acme Realty", "url": "https://example.com"},
+            {"@type": "Organization", "name": "Acme Realty", "url": "https://example.com", "logo": "https://example.com/logo.png"},
+            {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home"}]},
+            {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How?"}]},
+            {"@type": "RealEstateListing", "name": "Sunny Downtown Home", "url": "https://example.com/listing-1", "datePosted": "2026-01-10"}
+        ]
+    }
+    </script>
+</head>
+<body><h1>Sunny Downtown Home</h1><p>Body text.</p></body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/listing-1")
+    let checks = run_seo_checks(doc, default_audit_options())
+
+    let .Some(c_valid) = seo_find_check(checks, "seo-schema-valid") else {
+        assert false
+        return
+    }
+    assert c_valid.severity == "good"
+
+    let .Some(c_fields) = seo_find_check(checks, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert c_fields.severity == "good"
+
+    // Now test missing required fields on Product & HowTo
+    let html_missing = """
+<html lang="en">
+<head>
+    <title>Incomplete Schema Page</title>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Product", "name": "Widget"}
+    </script>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "HowTo", "name": "How to install"}
+    </script>
+</head>
+<body><h1>Widget</h1><p>Body.</p></body>
+</html>
+"""
+    let doc_missing = parse_document(html_missing, "https://example.com/widget")
+    let checks_missing = run_seo_checks(doc_missing, default_audit_options())
+
+    let .Some(cm_valid) = seo_find_check(checks_missing, "seo-schema-valid") else {
+        assert false
+        return
+    }
+    assert cm_valid.severity == "good"
+
+    let .Some(cm_fields) = seo_find_check(checks_missing, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert cm_fields.severity == "warning"
+    assert cm_fields.detail.contains("Product")
+    assert cm_fields.detail.contains("HowTo")
+}
+
+test "run_site_seo_checks detects duplicate titles, duplicate descriptions, orphans, and link suggestions" {
+    let pages: Vec<SitePageSummary> = [
+        SitePageSummary {
+            url: "https://example.com/",
+            title: "Coffee Roasters Guide",
+            meta_description: "Same meta description across pages.",
+            internal_links: ["/espresso-guide"],
+            body_text: "espresso grinder espresso beans extraction temperature brewing guide",
+            word_count: 9,
+        },
+        SitePageSummary {
+            url: "https://example.com/espresso-guide",
+            title: "Coffee Roasters Guide",
+            meta_description: "Same meta description across pages.",
+            internal_links: ["/"],
+            body_text: "espresso extraction pressure temperature grinder beans barista",
+            word_count: 7,
+        },
+        SitePageSummary {
+            url: "https://example.com/orphan-roasting",
+            title: "Home Roasting Techniques",
+            meta_description: "Unique description for home roasting.",
+            internal_links: [],
+            body_text: "espresso beans grinder temperature roasting profile beans espresso",
+            word_count: 8,
+        },
+    ]
+
+    let checks = run_site_seo_checks(pages)
+
+    let .Some(c_dup_t) = seo_find_check(checks, "site-duplicate-titles") else {
+        assert false
+        return
+    }
+    assert c_dup_t.severity == "error"
+
+    let .Some(c_dup_d) = seo_find_check(checks, "site-duplicate-descriptions") else {
+        assert false
+        return
+    }
+    assert c_dup_d.severity == "warning"
+
+    let .Some(c_orphan) = seo_find_check(checks, "site-orphan-pages") else {
+        assert false
+        return
+    }
+    assert c_orphan.severity == "warning"
+    assert c_orphan.detail.contains("orphan-roasting")
+
+    let .Some(c_sugg) = seo_find_check(checks, "site-internal-link-suggestions") else {
+        assert false
+        return
+    }
+    assert c_sugg.severity == "warning"
+    assert c_sugg.detail.contains("orphan-roasting")
+}
+
+test "score_checks computes per-pillar scores and traffic lights accurately" {
+    let checks: Vec<CheckResult> = [
+        make_check("t1", Category.Technical, Severity.Good, "ok", "", ""),
+        make_check("t2", Category.Content, Severity.Good, "ok", "", ""),
+        make_check("t3", Category.Schema, Severity.Good, "ok", "", ""),
+        make_check("t4", Category.Links, Severity.Warning, "warn", "", ""),
+        // SEO: 3 good (300) + 1 warn (50) / 4 = 87 -> green
+        make_check("r1", Category.Readability, Severity.Good, "ok", "", ""),
+        make_check("r2", Category.Readability, Severity.Error, "err", "", ""),
+        // Readability: 100 / 2 = 50 -> orange
+        make_check("a1", Category.Aeo, Severity.Error, "err", "", ""),
+        make_check("a2", Category.Aeo, Severity.Warning, "warn", "", ""),
+        // AEO: 50 / 2 = 25 -> red
+    ]
+
+    let score = score_checks(checks)
+    assert score.seo_score == 87
+    assert score.seo_light == "green"
+    assert score.readability_score == 50
+    assert score.readability_light == "orange"
+    assert score.aeo_score == 25
+    assert score.aeo_light == "red"
+    assert score.good == 4
+    assert score.warnings == 2
+    assert score.errors == 2
+}

@@ -1,0 +1,273 @@
+namespace vrakhir
+
+@derive(Copy, Eq)
+pub enum Severity {
+    Good,
+    Warning,
+    Error,
+}
+
+@derive(Copy, Eq)
+pub enum TrafficLight {
+    Green,
+    Orange,
+    Red,
+}
+
+@derive(Copy, Eq)
+pub enum Category {
+    Technical,
+    Content,
+    Readability,
+    Schema,
+    Aeo,
+    Links,
+}
+
+@derive(std.Json)
+pub struct CheckResult {
+    pub id: str,
+    pub category: str,
+    pub severity: str,
+    pub title: str,
+    pub detail: str,
+    pub fix: str,
+}
+
+@derive(std.Json)
+pub struct Heading {
+    pub level: u8,
+    pub text: str,
+}
+
+@derive(std.Json)
+pub struct ImageInfo {
+    pub src: str,
+    pub alt: str,
+    pub has_alt: bool,
+}
+
+@derive(std.Json)
+pub struct LinkInfo {
+    pub href: str,
+    pub text: str,
+    pub rel: str,
+    pub is_external: bool,
+}
+
+@derive(std.Json)
+pub struct HtmlDocument {
+    pub title: str,
+    pub meta_description: str,
+    pub meta_robots: str,
+    pub canonical: str,
+    pub lang: str,
+    pub og_title: str,
+    pub og_description: str,
+    pub og_image: str,
+    pub og_url: str,
+    pub twitter_card: str,
+    pub headings: Vec<Heading>,
+    pub images: Vec<ImageInfo>,
+    pub links: Vec<LinkInfo>,
+    pub json_ld_blocks: Vec<str>,
+    pub paragraphs: Vec<str>,
+    pub body_text: str,
+    pub has_breadcrumbs: bool,
+    pub list_count: u64,
+    pub table_count: u64,
+    pub section_word_counts: Vec<u64>,
+}
+
+@derive(std.Json)
+pub struct AuditOptions {
+    pub url: str,
+    pub keyphrases: Vec<str>,
+    pub synonyms: Vec<str>,
+    pub lang: str,
+}
+
+@derive(std.Json)
+pub struct PageScore {
+    pub seo_score: u64,
+    pub seo_light: str,
+    pub readability_score: u64,
+    pub readability_light: str,
+    pub aeo_score: u64,
+    pub aeo_light: str,
+    pub errors: u64,
+    pub warnings: u64,
+    pub good: u64,
+}
+
+@derive(std.Json)
+pub struct AuditReport {
+    pub target: str,
+    pub lang: str,
+    pub word_count: u64,
+    pub score: PageScore,
+    pub checks: Vec<CheckResult>,
+}
+
+@derive(std.Json)
+pub struct SitePageSummary {
+    pub url: str,
+    pub title: str,
+    pub meta_description: str,
+    pub internal_links: Vec<str>,
+    pub body_text: str,
+    pub word_count: u64,
+}
+
+pub fn severity_str(s: Severity) -> str {
+    match s {
+        Severity.Good => "good",
+        Severity.Warning => "warning",
+        Severity.Error => "error",
+    }
+}
+
+pub fn traffic_light_str(light: TrafficLight) -> str {
+    match light {
+        TrafficLight.Green => "green",
+        TrafficLight.Orange => "orange",
+        TrafficLight.Red => "red",
+    }
+}
+
+pub fn light_for_score(score: u64) -> TrafficLight {
+    if score >= 80 {
+        TrafficLight.Green
+    } else if score >= 50 {
+        TrafficLight.Orange
+    } else {
+        TrafficLight.Red
+    }
+}
+
+pub fn category_str(c: Category) -> str {
+    match c {
+        Category.Technical => "technical",
+        Category.Content => "content",
+        Category.Readability => "readability",
+        Category.Schema => "schema",
+        Category.Aeo => "aeo",
+        Category.Links => "links",
+    }
+}
+
+pub fn make_check(
+    id: str,
+    category: Category,
+    severity: Severity,
+    title: str,
+    detail: str,
+    fix: str,
+) -> CheckResult {
+    CheckResult {
+        id: id.clone(),
+        category: category_str(category),
+        severity: severity_str(severity),
+        title: title.clone(),
+        detail: detail.clone(),
+        fix: fix.clone(),
+    }
+}
+
+pub fn default_audit_options() -> AuditOptions {
+    AuditOptions {
+        url: "",
+        keyphrases: [],
+        synonyms: [],
+        lang: "auto",
+    }
+}
+
+pub fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    for i in 0..n {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn is_ascii_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+}
+
+pub fn normalize_whitespace(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let in_space = true
+    for i in 0..n {
+        let b = s.byte(i)
+        if is_ascii_space(b) {
+            if !in_space {
+                out.push_byte(32)
+                in_space = true
+            }
+        } else {
+            out.push_byte(b)
+            in_space = false
+        }
+    }
+    let res = out.to_str() catch { std.Malformed { .. } => s.clone() }
+    res.trim()
+}
+
+pub fn count_words(text: str) -> u64 {
+    let n = text.len()
+    let count: u64 = 0
+    let in_word = false
+    for i in 0..n {
+        let b = text.byte(i)
+        if is_ascii_space(b) {
+            in_word = false
+        } else {
+            if !in_word {
+                count += 1
+                in_word = true
+            }
+        }
+    }
+    count
+}
+
+pub fn extract_host(url: str) -> str {
+    let trimmed = url.trim()
+    let lower = to_ascii_lower(trimmed)
+    let start: u64 = 0
+    if lower.starts_with("https://") {
+        start = 8
+    } else if lower.starts_with("http://") {
+        start = 7
+    } else if lower.starts_with("//") {
+        start = 2
+    } else {
+        return ""
+    }
+    let n = lower.len()
+    let end = start
+    while end < n {
+        let b = lower.byte(end)
+        if b == 47 || b == 63 || b == 35 || b == 58 {
+            break
+        }
+        end += 1
+    }
+    if end <= start {
+        return ""
+    }
+    let host = lower[start..end].clone()
+    if host.starts_with("www.") {
+        host[4..host.len()].clone()
+    } else {
+        host
+    }
+}
