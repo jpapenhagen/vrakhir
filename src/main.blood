@@ -625,7 +625,10 @@ pub fn should_fail_threshold(score: PageScore, fail_on: str) -> bool {
 }
 
 pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditReport {
-    let doc = parse_document(html, opts.url)
+    let has_kp = !opts.keyphrases.is_empty()
+    let parsed = parse_document_for_audit(html, opts.url, has_kp, has_kp, false)
+    let doc = parsed.doc
+    let wc = parsed.body_word_count
     let detected_lang = detect_language(doc, opts)
     let effective_opts = AuditOptions {
         url: opts.url.clone(),
@@ -634,7 +637,6 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
         lang: detected_lang.clone(),
     }
 
-    let wc = count_words(doc.body_text)
     let checks: Vec<CheckResult> = Vec.with_capacity(40)
     let seo_checks = run_seo_checks_with_word_count(doc, effective_opts, wc)
     append_checks(mut seo_checks, mut checks)
@@ -776,7 +778,9 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         synonyms: base_opts.synonyms,
         lang: base_opts.lang,
     }
-    let doc = parse_document(input.html, input.base_url)
+    let parsed = parse_document_for_audit(input.html, input.base_url, true, false, true)
+    let doc = parsed.doc
+    let wc = parsed.body_word_count
     let plang = detect_language(doc, opts)
     let eff = AuditOptions {
         url: input.page_url.clone(),
@@ -784,7 +788,6 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         synonyms: [],
         lang: plang.clone(),
     }
-    let wc = count_words(doc.body_text)
     let page_checks: Vec<CheckResult> = Vec.with_capacity(32)
     let seo_checks = run_seo_checks_with_word_count(doc, eff, wc)
     prefix_page_checks_move(input.check_label, mut seo_checks, mut page_checks)
