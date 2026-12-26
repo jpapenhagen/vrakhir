@@ -39,9 +39,9 @@ jobs:
       - name: Ensure Linux build and test dependencies
         if: runner.os == 'Linux'
         run: |
-          if ! command -v clang >/dev/null 2>&1 || ! command -v sqlite3 >/dev/null 2>&1; then
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1 || ! command -v sqlite3 >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y clang sqlite3
+            sudo apt-get install -y clang lld sqlite3
           fi
 
       - name: Install Blood
@@ -60,7 +60,12 @@ jobs:
         env:
           BLOOD_CPU: ${{ matrix.blood_cpu }}
         run: |
-          blood build --release -o vrakhir
+          blood build --release --opt s --lto full -o vrakhir
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            strip vrakhir
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            strip -x vrakhir
+          fi
           ./vrakhir --version
 
       - name: Package tarball
