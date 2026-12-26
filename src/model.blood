@@ -56,6 +56,12 @@ pub struct LinkInfo {
 }
 
 @derive(std.Json)
+pub struct HreflangLink {
+    pub lang: str,
+    pub href: str,
+}
+
+@derive(std.Json)
 pub struct HtmlDocument {
     pub title: str,
     pub meta_description: str,
@@ -72,6 +78,7 @@ pub struct HtmlDocument {
     pub headings: Vec<Heading>,
     pub images: Vec<ImageInfo>,
     pub links: Vec<LinkInfo>,
+    pub hreflang_links: Vec<HreflangLink>,
     pub json_ld_blocks: Vec<str>,
     pub paragraphs: Vec<str>,
     pub body_text: str,

@@ -1219,6 +1219,66 @@ priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
 // Technical & Social Meta Checks
 // ============================================================================
 
+priv fn is_ascii_alpha(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 97 || b > 122 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_hreflang_code(code: str) -> bool {
+    let low = to_ascii_lower(code.trim())
+    if low.is_empty() {
+        return false
+    }
+    if low == "x-default" {
+        return true
+    }
+    let parts = low.split("-")
+    let n = parts.len()
+    if n == 0 || n > 3 {
+        return false
+    }
+    let lang = parts[0]
+    if (lang.len() != 2 && lang.len() != 3) || !is_ascii_alpha(lang) {
+        return false
+    }
+    if n == 1 {
+        return true
+    }
+    if n == 2 {
+        let p1 = parts[1]
+        return (p1.len() == 2 && is_ascii_alpha(p1))
+            || (p1.len() == 3 && is_ascii_digits(p1))
+            || (p1.len() == 4 && is_ascii_alpha(p1))
+    }
+    // n == 3: lang-script-region
+    let script = parts[1]
+    let reg = parts[2]
+    script.len() == 4
+        && is_ascii_alpha(script)
+        && ((reg.len() == 2 && is_ascii_alpha(reg)) || (reg.len() == 3 && is_ascii_digits(reg)))
+}
+
 priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>) {
     // Canonical
     let canon = doc.canonical.trim()
@@ -1400,6 +1460,39 @@ priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>)
             "Viewport content \"$vp\" does not include width=device-width.",
             "Update <meta name=\"viewport\"> to include width=device-width, initial-scale=1.",
         ))
+    }
+
+    // <link rel="alternate" hreflang="..."> (only emitted when hreflang links are present)
+    if !doc.hreflang_links.is_empty() {
+        let hl_issues: Vec<str> = []
+        for hl in doc.hreflang_links {
+            if !is_valid_hreflang_code(hl.lang) {
+                hl_issues.push("invalid hreflang '${hl.lang}'")
+            }
+            if !is_valid_http_url(hl.href) {
+                hl_issues.push("non-absolute href '${hl.href}' for '${hl.lang}'")
+            }
+        }
+        if hl_issues.is_empty() {
+            out.push(make_check(
+                "seo-hreflang",
+                Category.Technical,
+                Severity.Good,
+                "Valid hreflang alternate links",
+                "Validated ${doc.hreflang_links.len()} hreflang alternate link(s).",
+                "",
+            ))
+        } else {
+            let joined = std.text.join(hl_issues, "; ")
+            out.push(make_check(
+                "seo-hreflang",
+                Category.Technical,
+                Severity.Warning,
+                "Invalid hreflang alternate links",
+                "Found hreflang issues: $joined.",
+                "Use valid BCP-47 language/region codes (or x-default) and absolute http(s):// href URLs.",
+            ))
+        }
     }
 }
 

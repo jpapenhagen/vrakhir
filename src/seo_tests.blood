@@ -667,3 +667,54 @@ test "seo-charset and seo-viewport validate mobile and encoding meta tags" {
     }
     assert p_vp.severity == "warning"
 }
+
+test "seo-hreflang validates BCP-47 codes and absolute URLs only when hreflang links exist" {
+    // Silent on single-locale pages without hreflang
+    let plain_html = "<!DOCTYPE html><html lang=\"en\"><head><title>Single Locale Page Title Example</title></head><body><h1>Home</h1><p>Body.</p></body></html>"
+    let plain_doc = parse_document(plain_html, "https://example.com/")
+    let plain_checks = run_seo_checks(plain_doc, default_audit_options())
+    assert seo_find_check(plain_checks, "seo-hreflang") is .None
+
+    // Valid hreflang links pass
+    let good_html = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <title>Guía Internacional de Comercio</title>
+    <link rel="alternate" hreflang="es" href="https://example.com/es/guia">
+    <link rel="alternate" hreflang="es-419" href="https://example.com/latam/guia">
+    <link rel="alternate" hreflang="en-US" href="https://example.com/en/guide">
+    <link rel="alternate" hreflang="x-default" href="https://example.com/guide">
+</head>
+<body><h1>Guía</h1><p>Contenido.</p></body>
+</html>
+"""
+    let good_doc = parse_document(good_html, "https://example.com/es/guia")
+    let good_checks = run_seo_checks(good_doc, default_audit_options())
+    let .Some(gc) = seo_find_check(good_checks, "seo-hreflang") else {
+        assert false
+        return
+    }
+    assert gc.severity == "good"
+
+    // Invalid code (underscore) and relative href warn
+    let bad_html = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <title>Guía con Hreflang Inválido</title>
+    <link rel="alternate" hreflang="es_ES" href="/es/guia">
+</head>
+<body><h1>Guía</h1><p>Contenido.</p></body>
+</html>
+"""
+    let bad_doc = parse_document(bad_html, "https://example.com/es/guia")
+    let bad_checks = run_seo_checks(bad_doc, default_audit_options())
+    let .Some(bc) = seo_find_check(bad_checks, "seo-hreflang") else {
+        assert false
+        return
+    }
+    assert bc.severity == "warning"
+    assert bc.detail.contains("es_ES")
+    assert bc.detail.contains("/es/guia")
+}

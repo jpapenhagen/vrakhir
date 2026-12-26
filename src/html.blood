@@ -563,6 +563,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let headings: Vec<Heading> = []
     let images: Vec<ImageInfo> = []
     let links: Vec<LinkInfo> = []
+    let hreflang_links: Vec<HreflangLink> = []
     let json_ld_blocks: Vec<str> = []
     let paragraphs: Vec<str> = []
     let has_breadcrumbs = false
@@ -720,6 +721,15 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                             if has_rel_token(rel_val, "canonical") && canonical.is_empty() {
                                 if get_attr(tag.attrs, "href") is .Some(href_val) {
                                     canonical = href_val.trim()
+                                }
+                            }
+                            if has_rel_token(rel_val, "alternate") {
+                                if get_attr(tag.attrs, "hreflang") is .Some(hl_val) {
+                                    let hl = hl_val.trim()
+                                    let href_str = (get_attr(tag.attrs, "href") ?? "").trim()
+                                    if !hl.is_empty() || !href_str.is_empty() {
+                                        hreflang_links.push(HreflangLink { lang: move hl, href: move href_str })
+                                    }
                                 }
                             }
                         }
@@ -921,6 +931,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         headings: move headings,
         images: move images,
         links: move links,
+        hreflang_links: move hreflang_links,
         json_ld_blocks: move json_ld_blocks,
         paragraphs: move paragraphs,
         body_text: move body_text,
