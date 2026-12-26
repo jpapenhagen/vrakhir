@@ -479,3 +479,52 @@ test "seo-canonical accepts localhost and loopback URLs with or without port" {
     }
     assert bc.severity == "error"
 }
+
+test "seo-url-keyphrase matches across full URL path ignoring stopwords" {
+    let html = "<!DOCTYPE html><html lang=\"en\"><head><title>Apartment for Sale in Miami</title></head><body><h1>Apartment for Sale in Miami</h1><p>Spacious unit.</p></body></html>"
+    let url = "https://example.com/listings/miami/apartment-for-sale/abc12345"
+    let doc = parse_document(html, url)
+    let opts = AuditOptions {
+        url: url,
+        keyphrases: ["apartment for sale in miami"],
+        synonyms: [],
+        lang: "en",
+    }
+    let checks = run_seo_checks(doc, opts)
+    let .Some(c) = seo_find_check(checks, "seo-url-keyphrase") else {
+        assert false
+        return
+    }
+    assert c.severity == "good"
+
+    // Spanish path with trailing ID and Spanish stopwords
+    let es_url = "https://example.com/propiedades/valencia/casa-venta/xyz987"
+    let es_doc = parse_document(html, es_url)
+    let es_opts = AuditOptions {
+        url: es_url,
+        keyphrases: ["casa en venta en valencia"],
+        synonyms: [],
+        lang: "es",
+    }
+    let es_checks = run_seo_checks(es_doc, es_opts)
+    let .Some(es_c) = seo_find_check(es_checks, "seo-url-keyphrase") else {
+        assert false
+        return
+    }
+    assert es_c.severity == "good"
+
+    // Unrelated URL path still warns
+    let miss_url = "https://example.com/listings/other/office-lease/abc12345"
+    let miss_opts = AuditOptions {
+        url: miss_url,
+        keyphrases: ["apartment for sale in miami"],
+        synonyms: [],
+        lang: "en",
+    }
+    let miss_checks = run_seo_checks(doc, miss_opts)
+    let .Some(miss_c) = seo_find_check(miss_checks, "seo-url-keyphrase") else {
+        assert false
+        return
+    }
+    assert miss_c.severity == "warning"
+}

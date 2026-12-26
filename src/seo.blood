@@ -136,6 +136,68 @@ priv fn count_phrase_occurrences(haystack_norm: str, needle_norm: str) -> u64 {
     count
 }
 
+priv fn is_keyphrase_stopword(w: str) -> bool {
+    w == "a"
+        || w == "an"
+        || w == "the"
+        || w == "in"
+        || w == "on"
+        || w == "of"
+        || w == "for"
+        || w == "to"
+        || w == "and"
+        || w == "or"
+        || w == "de"
+        || w == "del"
+        || w == "la"
+        || w == "el"
+        || w == "los"
+        || w == "las"
+        || w == "en"
+        || w == "y"
+        || w == "o"
+        || w == "un"
+        || w == "una"
+        || w == "para"
+        || w == "por"
+        || w == "con"
+}
+
+priv fn extract_content_words(phrase: str) -> Vec<str> {
+    let norm = normalize_for_match(phrase)
+    let out: Vec<str> = []
+    if norm.is_empty() {
+        return out
+    }
+    let parts = norm.split(" ")
+    for w in parts {
+        if !w.is_empty() && !is_keyphrase_stopword(w) && !out.contains(w) {
+            out.push(w.clone())
+        }
+    }
+    if out.is_empty() {
+        for w in parts {
+            if !w.is_empty() && !out.contains(w) {
+                out.push(w.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn text_contains_all_content_words(text_norm: str, phrase: str) -> bool {
+    let content_words = extract_content_words(phrase)
+    if content_words.is_empty() || text_norm.is_empty() {
+        return false
+    }
+    for w in content_words {
+        if count_phrase_occurrences(text_norm, w) == 0 {
+            return false
+        }
+    }
+    true
+}
+
 priv fn contains_phrase(text: str, phrase: str) -> bool {
     let h = normalize_for_match(text)
     let n = normalize_for_match(phrase)
@@ -532,30 +594,31 @@ priv fn check_url_slug(opts: AuditOptions, keyphrases: Vec<str>, synonyms: Vec<s
 
     if !keyphrases.is_empty() {
         let primary = keyphrases[0].clone()
-        let slug_words = slug.replace("-", " ").replace("_", " ")
+        let full_path = extract_url_path(url)
+        let clean_path = if full_path.ends_with(".html") {
+            full_path[0..(full_path.len() - 5)].clone()
+        } else if full_path.ends_with(".htm") {
+            full_path[0..(full_path.len() - 4)].clone()
+        } else {
+            full_path.clone()
+        }
+        let path_norm = normalize_for_match(clean_path)
         let terms = build_primary_and_synonyms(primary, synonyms)
-        let matched = contains_any_term(slug_words, terms)
-        if !matched {
-            // Also check if all significant words of primary keyphrase appear in slug
-            let norm_p = normalize_for_match(primary)
-            let p_words = norm_p.split(" ")
-            let norm_s = normalize_for_match(slug_words)
-            let all_found = !p_words.is_empty()
-            for w in p_words {
-                if w.len() >= 3 && !norm_s.contains(w) {
-                    all_found = false
-                    break
-                }
+        let matched = false
+        for t in terms {
+            let tnorm = normalize_for_match(t)
+            if !tnorm.is_empty() && (count_phrase_occurrences(path_norm, tnorm) > 0 || text_contains_all_content_words(path_norm, t)) {
+                matched = true
+                break
             }
-            matched = all_found
         }
         if matched {
             out.push(make_check(
                 "seo-url-keyphrase",
                 Category.Content,
                 Severity.Good,
-                "Keyphrase appears in URL slug",
-                "URL slug '$slug' reflects the primary keyphrase.",
+                "Keyphrase appears in URL path",
+                "URL path '$full_path' reflects the primary keyphrase.",
                 "",
             ))
         } else {
@@ -563,9 +626,9 @@ priv fn check_url_slug(opts: AuditOptions, keyphrases: Vec<str>, synonyms: Vec<s
                 "seo-url-keyphrase",
                 Category.Content,
                 Severity.Warning,
-                "Keyphrase missing from URL slug",
-                "URL slug '$slug' does not contain primary keyphrase '$primary'.",
-                "Include the primary keyphrase words in the URL slug.",
+                "Keyphrase missing from URL path",
+                "URL path '$full_path' does not contain primary keyphrase '$primary'.",
+                "Include the primary keyphrase words in the URL path.",
             ))
         }
     }
