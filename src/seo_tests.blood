@@ -310,7 +310,7 @@ test "JSON-LD validation supports @graph and checks required fields for multiple
             {"@type": "WebSite", "name": "Acme Realty", "url": "https://example.com"},
             {"@type": "Organization", "name": "Acme Realty", "url": "https://example.com", "logo": "https://example.com/logo.png"},
             {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home"}]},
-            {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How?"}]},
+            {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How?", "acceptedAnswer": {"@type": "Answer", "text": "Follow the checklist."}}]},
             {"@type": "RealEstateListing", "name": "Sunny Downtown Home", "url": "https://example.com/listing-1", "datePosted": "2026-01-10"}
         ]
     }
@@ -717,4 +717,33 @@ test "seo-hreflang validates BCP-47 codes and absolute URLs only when hreflang l
     assert bc.severity == "warning"
     assert bc.detail.contains("es_ES")
     assert bc.detail.contains("/es/guia")
+}
+
+test "JSON-LD validates nested FAQPage mainEntity and BreadcrumbList itemListElement fields" {
+    let html = """
+<html lang="en">
+<head>
+    <title>Incomplete FAQ and Breadcrumb Schema</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How does it work?"}]},
+            {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1}]}
+        ]
+    }
+    </script>
+</head>
+<body><h1>FAQ</h1><p>Content.</p></body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/faq")
+    let checks = run_seo_checks(doc, default_audit_options())
+    let .Some(c) = seo_find_check(checks, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert c.severity == "warning"
+    assert c.detail.contains("mainEntity[].acceptedAnswer.text")
+    assert c.detail.contains("itemListElement[].name")
 }

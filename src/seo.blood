@@ -1570,6 +1570,25 @@ priv fn context_mentions_schema_org(v: std.json.Value) -> bool {
     false
 }
 
+priv fn check_faq_question(q: std.json.Value, mut missing_name: bool, mut missing_answer: bool) {
+    if !q.is_object() {
+        missing_name = true
+        missing_answer = true
+        return
+    }
+    if !has_non_empty_field(q, "name") {
+        missing_name = true
+    }
+    let has_answer = if q.get_view("acceptedAnswer") is .Some(ans) {
+        ans.is_object() && has_non_empty_field(ans, "text")
+    } else {
+        false
+    }
+    if !has_answer {
+        missing_answer = true
+    }
+}
+
 priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_notes: Vec<str>) {
     let req: Vec<str> = []
     if schema_type == "Article" || schema_type == "NewsArticle" || schema_type == "BlogPosting" {
@@ -1588,6 +1607,28 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
     } else if schema_type == "FAQPage" {
         if !has_non_empty_field(v, "mainEntity") {
             req.push("mainEntity")
+        } else if v.get_view("mainEntity") is .Some(me) {
+            let missing_name = false
+            let missing_answer = false
+            if me.is_array() {
+                let n = me.len()
+                for i in 0..n {
+                    if me.at_view(i) is .Some(item) {
+                        check_faq_question(item, mut missing_name, mut missing_answer)
+                    }
+                }
+            } else if me.is_object() {
+                check_faq_question(me, mut missing_name, mut missing_answer)
+            } else {
+                missing_name = true
+                missing_answer = true
+            }
+            if missing_name {
+                req.push("mainEntity[].name")
+            }
+            if missing_answer {
+                req.push("mainEntity[].acceptedAnswer.text")
+            }
         }
     } else if schema_type == "HowTo" {
         if !has_non_empty_field(v, "name") {
@@ -1599,6 +1640,28 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
     } else if schema_type == "BreadcrumbList" {
         if !has_non_empty_field(v, "itemListElement") {
             req.push("itemListElement")
+        } else if v.get_view("itemListElement") is .Some(items) {
+            if items.is_array() {
+                let missing_pos = false
+                let missing_name = false
+                let n = items.len()
+                for i in 0..n {
+                    if items.at_view(i) is .Some(item) {
+                        if !item.is_object() || !has_non_empty_field(item, "position") {
+                            missing_pos = true
+                        }
+                        if !item.is_object() || !has_non_empty_field(item, "name") {
+                            missing_name = true
+                        }
+                    }
+                }
+                if missing_pos {
+                    req.push("itemListElement[].position")
+                }
+                if missing_name {
+                    req.push("itemListElement[].name")
+                }
+            }
         }
     } else if schema_type == "WebSite" {
         if !has_non_empty_field(v, "name") {
