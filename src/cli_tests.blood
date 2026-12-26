@@ -385,3 +385,13 @@ test "cli_parse_curl_http_output_handles_status_redirects_and_content_type" {
     }
     assert(err_msg.contains("HTTP 404"))
 }
+
+test "cli_redirect_check_for_hops_flags_single_and_chained_redirects" {
+    assert(redirect_check_for_hops(0, "https://example.com/") is .None)
+
+    let c1 = redirect_check_for_hops(1, "https://example.com/final")
+    assert(c1 is .Some(r) && r.id == "seo-redirect" && r.severity == "warning" && r.detail.contains("1 hop"))
+
+    let c2 = redirect_check_for_hops(3, "https://example.com/final")
+    assert(c2 is .Some(r) && r.id == "seo-redirect" && r.severity == "error" && r.detail.contains("3 hops"))
+}

@@ -778,9 +778,35 @@ priv fn check_site_broken_links_dir(root_dir: str, summaries: Vec<SitePageSummar
     }
 }
 
+pub fn redirect_check_for_hops(num_redirects: u64, final_url: str) -> Option<CheckResult> {
+    if num_redirects == 0 {
+        return .None
+    }
+    if num_redirects == 1 {
+        .Some(make_check(
+            "seo-redirect",
+            Category.Technical,
+            Severity.Warning,
+            "URL redirected (1 hop)",
+            "URL redirected to $final_url (1 hop).",
+            "Link directly to the final canonical URL '$final_url' to avoid unnecessary redirect hops.",
+        ))
+    } else {
+        .Some(make_check(
+            "seo-redirect",
+            Category.Technical,
+            Severity.Error,
+            "Redirect chain detected",
+            "Redirect chain detected: $num_redirects hops ending at $final_url.",
+            "Collapse the redirect chain into a single direct redirect to '$final_url' and update internal links.",
+        ))
+    }
+}
+
 priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let html = ""
     let fetched_final_url = ""
+    let fetched_redirects: u64 = 0
     if is_http_url(cfg.target) {
         let resp = fetch_http(cfg.target) catch {
             FetchError { message } => {
@@ -794,6 +820,7 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         }
         html = resp.body
         fetched_final_url = resp.final_url
+        fetched_redirects = resp.num_redirects
     } else {
         html = load_html(cfg.target) catch {
             FetchError { message } => {
@@ -814,12 +841,26 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
     }
 
     let opts = AuditOptions {
-        url: effective_url,
+        url: effective_url.clone(),
         keyphrases: cfg.keyphrases.clone(),
         synonyms: cfg.synonyms.clone(),
         lang: cfg.lang.clone(),
     }
     let report = audit_html_document(cfg.target, html, opts)
+    if redirect_check_for_hops(fetched_redirects, fetched_final_url) is .Some(rc) {
+        let updated_checks: Vec<CheckResult> = [move rc]
+        for c in report.checks {
+            updated_checks.push(c.clone())
+        }
+        let updated_score = score_checks(updated_checks)
+        report = AuditReport {
+            target: report.target,
+            lang: report.lang,
+            word_count: report.word_count,
+            score: updated_score,
+            checks: updated_checks,
+        }
+    }
 
     let run_id: u64 = 0
     let diff: Option<RunDiff> = .None
@@ -940,14 +981,18 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 continue
             }
             let html = resp.body
+            let effective_page_url = if !resp.final_url.is_empty() { resp.final_url.clone() } else { page_url.clone() }
+            if redirect_check_for_hops(resp.num_redirects, effective_page_url) is .Some(rc) {
+                prefix_page_checks(page_url, [move rc], mut all_checks)
+            }
             let base_opts = default_audit_options()
             let opts = AuditOptions {
-                url: page_url.clone(),
+                url: effective_page_url.clone(),
                 keyphrases: base_opts.keyphrases,
                 synonyms: base_opts.synonyms,
                 lang: base_opts.lang,
             }
-            let doc = parse_document(html, page_url)
+            let doc = parse_document(html, effective_page_url)
             let plang = detect_language(doc, opts)
             if !lang_set {
                 detected_lang = plang.clone()
