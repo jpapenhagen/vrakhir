@@ -457,3 +457,20 @@ test "cli_format_sorts_errors_before_warnings_in_compact_and_markdown" {
     let md_warn = md.find("| WARN | `c-warn`")?
     assert(md_err < md_warn)
 }
+
+test "cli_markdown_escapes_html_angle_brackets_in_table_cells" {
+    let checks: Vec<CheckResult> = [
+        make_check("seo-title-present", Category.Technical, Severity.Error, "Missing <title> tag", "No <title> found", "Add <title> and <meta charset=\"utf-8\">."),
+    ]
+    let report = AuditReport {
+        target: "https://example.com/",
+        lang: "en",
+        word_count: 10,
+        score: score_checks(checks),
+        checks: checks,
+    }
+    let md = format_report(report, "markdown", false)
+    assert(md.contains("&lt;title&gt;"))
+    assert(md.contains("&lt;meta charset=\"utf-8\"&gt;"))
+    assert(!md.contains("Missing <title>"))
+}

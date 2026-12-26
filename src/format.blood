@@ -34,7 +34,7 @@ priv fn severity_tag(sev: str) -> str {
 }
 
 priv fn md_escape(s: str) -> str {
-    s.replace("|", "\\|").replace("\n", " ")
+    s.replace("|", "\\|").replace("\n", " ").replace("<", "&lt;").replace(">", "&gt;")
 }
 
 priv fn fmt_delta(d: i64) -> str {
