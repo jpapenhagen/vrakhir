@@ -107,7 +107,48 @@ pub fn read_optional_file(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(text)
 }
 
-pub fn extract_sitemap_urls(xml: str, max_urls: u64) -> Vec<str> {
+pub fn is_sitemap_index(xml: str) -> bool {
+    to_ascii_lower(xml).contains("<sitemapindex")
+}
+
+pub fn is_auditable_page_url(url: str) -> bool {
+    let trimmed = url.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let lower = to_ascii_lower(trimmed)
+    let q = lower.find("?") catch { NotFound => lower.len() }
+    let no_q = lower[0..q].clone()
+    let h = no_q.find("#") catch { NotFound => no_q.len() }
+    let path = no_q[0..h].clone()
+    if path.ends_with(".xml")
+        || path.ends_with(".gz")
+        || path.ends_with(".pdf")
+        || path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".png")
+        || path.ends_with(".gif")
+        || path.ends_with(".webp")
+        || path.ends_with(".svg")
+        || path.ends_with(".ico")
+        || path.ends_with(".css")
+        || path.ends_with(".js")
+        || path.ends_with(".json")
+        || path.ends_with(".txt")
+        || path.ends_with(".zip")
+        || path.ends_with(".mp4")
+        || path.ends_with(".mp3")
+        || path.ends_with(".woff")
+        || path.ends_with(".woff2")
+        || path.ends_with(".ttf")
+        || path.ends_with(".eot")
+    {
+        return false
+    }
+    true
+}
+
+priv fn extract_loc_elements(xml: str, max_urls: u64) -> Vec<str> {
     let urls: Vec<str> = []
     if max_urls == 0 {
         return urls
@@ -134,6 +175,87 @@ pub fn extract_sitemap_urls(xml: str, max_urls: u64) -> Vec<str> {
         pos = close_idx + 6
     }
     urls
+}
+
+pub fn extract_child_sitemap_urls(xml: str, max_sitemaps: u64) -> Vec<str> {
+    if !is_sitemap_index(xml) {
+        return []
+    }
+    let locs = extract_loc_elements(xml, max_sitemaps)
+    let out: Vec<str> = []
+    for u in locs {
+        let low = to_ascii_lower(u)
+        if is_http_url(u) && !low.ends_with(".gz") && !out.contains(u) {
+            out.push(u.clone())
+        }
+    }
+    out
+}
+
+pub fn extract_sitemap_urls(xml: str, max_urls: u64) -> Vec<str> {
+    if max_urls == 0 || is_sitemap_index(xml) {
+        return []
+    }
+    let all_locs = extract_loc_elements(xml, max_urls * 4 + 32)
+    let urls: Vec<str> = []
+    for u in all_locs {
+        if urls.len() >= max_urls {
+            break
+        }
+        if is_auditable_page_url(u) && !urls.contains(u) {
+            urls.push(u.clone())
+        }
+    }
+    urls
+}
+
+priv fn expand_sitemap_xml(
+    xml: str,
+    max_pages: u64,
+    depth: u64,
+    mut visited: Set<str>,
+    mut pages: Vec<str>,
+) needs { std.sys.Process } {
+    if pages.len() >= max_pages || depth > 3 {
+        return
+    }
+    if is_sitemap_index(xml) {
+        let children = extract_child_sitemap_urls(xml, 100)
+        for child_url in children {
+            if pages.len() >= max_pages {
+                break
+            }
+            if visited.contains(child_url) {
+                continue
+            }
+            visited.insert(child_url.clone())
+            let child_xml = fetch_url(child_url) catch {
+                FetchError { .. } => continue,
+            }
+            expand_sitemap_xml(child_xml, max_pages, depth + 1, mut visited, mut pages)
+        }
+    } else {
+        let remaining = max_pages - pages.len()
+        let locs = extract_sitemap_urls(xml, remaining + pages.len())
+        for u in locs {
+            if pages.len() >= max_pages {
+                break
+            }
+            if !pages.contains(u) {
+                pages.push(u.clone())
+            }
+        }
+    }
+}
+
+pub fn collect_sitemap_page_urls(sitemap_xml: str, max_pages: u64) -> Vec<str> needs { std.sys.Process } {
+    let pages: Vec<str> = []
+    if max_pages == 0 {
+        return pages
+    }
+    let visited: Set<str> = Set.new()
+    expand_sitemap_xml(sitemap_xml, max_pages, 0, mut visited, mut pages)
+    pages
 }
 
 priv fn is_html_filename(name: str) -> bool {

@@ -193,6 +193,23 @@ test "cli_fetch_helpers_and_sitemap_extraction" {
     assert(urls.len() == 2)
     assert(urls[0] == "https://example.com/")
     assert(urls[1] == "https://example.com/a&b")
+
+    // Filter out XML, compressed sitemaps, and static asset URLs from page extraction
+    let mixed_xml = "<?xml version=\"1.0\"?><urlset><url><loc>https://example.com/sitemap-posts.xml</loc></url><url><loc>https://example.com/photo.jpg</loc></url><url><loc>https://example.com/archive.xml.gz</loc></url><url><loc>https://example.com/guide</loc></url><url><loc>https://example.com/about.html</loc></url></urlset>"
+    let page_urls = extract_sitemap_urls(mixed_xml, 10)
+    assert(page_urls.len() == 2)
+    assert(page_urls[0] == "https://example.com/guide")
+    assert(page_urls[1] == "https://example.com/about.html")
+
+    // Sitemap index detection and child sitemap extraction
+    let index_xml = "<?xml version=\"1.0\"?><sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><sitemap><loc>https://example.com/sitemap-pages.xml</loc></sitemap><sitemap><loc>https://example.com/sitemap-blog.xml</loc></sitemap><sitemap><loc>https://example.com/sitemap-old.xml.gz</loc></sitemap></sitemapindex>"
+    assert(is_sitemap_index(index_xml))
+    assert(!is_sitemap_index(xml))
+    assert(extract_sitemap_urls(index_xml, 10).is_empty())
+    let child_sitemaps = extract_child_sitemap_urls(index_xml, 10)
+    assert(child_sitemaps.len() == 2)
+    assert(child_sitemaps[0] == "https://example.com/sitemap-pages.xml")
+    assert(child_sitemaps[1] == "https://example.com/sitemap-blog.xml")
 }
 
 test "cli_end_to_end_check_and_site_with_history" {

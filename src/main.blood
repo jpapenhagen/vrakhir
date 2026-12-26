@@ -655,7 +655,7 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             for c in check_sitemap_xml(sitemap_xml, "") {
                 all_checks.push(c.clone())
             }
-            page_urls = extract_sitemap_urls(sitemap_xml, cfg.max_pages)
+            page_urls = collect_sitemap_page_urls(sitemap_xml, cfg.max_pages)
         } else {
             all_checks.push(make_check(
                 "aeo-sitemap-missing",
