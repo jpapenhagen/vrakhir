@@ -372,6 +372,7 @@ test "run_site_seo_checks detects duplicate titles, duplicate descriptions, orph
         SitePageSummary {
             url: "https://example.com/",
             title: "Coffee Roasters Guide",
+            h1: "Coffee Roasters Guide",
             meta_description: "Same meta description across pages.",
             internal_links: ["/espresso-guide"],
             body_text: "espresso grinder espresso beans extraction temperature brewing guide",
@@ -380,6 +381,7 @@ test "run_site_seo_checks detects duplicate titles, duplicate descriptions, orph
         SitePageSummary {
             url: "https://example.com/espresso-guide",
             title: "Coffee Roasters Guide",
+            h1: "Espresso Guide",
             meta_description: "Same meta description across pages.",
             internal_links: ["/"],
             body_text: "espresso extraction pressure temperature grinder beans barista",
@@ -388,6 +390,7 @@ test "run_site_seo_checks detects duplicate titles, duplicate descriptions, orph
         SitePageSummary {
             url: "https://example.com/orphan-roasting",
             title: "Home Roasting Techniques",
+            h1: "Home Roasting Techniques",
             meta_description: "Unique description for home roasting.",
             internal_links: [],
             body_text: "espresso beans grinder temperature roasting profile beans espresso",
@@ -584,6 +587,7 @@ test "site-internal-link-suggestions filters URL, host, and numeric noise" {
         SitePageSummary {
             url: "http://localhost:4000/page-a",
             title: "Gardening Guide",
+            h1: "Gardening Guide",
             meta_description: "Tomatoes and compost tips.",
             internal_links: [],
             body_text: "http https www localhost 4000 2026 99999 com org net tomatoes compost",
@@ -592,6 +596,7 @@ test "site-internal-link-suggestions filters URL, host, and numeric noise" {
         SitePageSummary {
             url: "http://localhost:4000/page-b",
             title: "Astronomy Handbook",
+            h1: "Astronomy Handbook",
             meta_description: "Telescopes and star charts.",
             internal_links: [],
             body_text: "http https www localhost 4000 2026 99999 com org net telescopes galaxies",
@@ -882,4 +887,46 @@ test "EN/ES plural stem normalization matches singular and plural keyphrases" {
         }
         assert c.severity == "good"
     }
+}
+
+test "site-keyword-cannibalization flags near-duplicate competing page titles and H1s" {
+    let pages: Vec<SitePageSummary> = [
+        SitePageSummary {
+            url: "https://example.com/mortgage-guide",
+            title: "Complete Mortgage Rate Guide | Acme",
+            h1: "Complete Mortgage Rate Guide",
+            meta_description: "Compare mortgage rates.",
+            internal_links: [],
+            body_text: "mortgage rates guide",
+            word_count: 3,
+        },
+        SitePageSummary {
+            url: "https://example.com/mortgage-rates-2026",
+            title: "Complete Mortgage Rates Guide 2026 | Acme",
+            h1: "Complete Mortgage Rates Guide",
+            meta_description: "Updated mortgage rates for 2026.",
+            internal_links: [],
+            body_text: "mortgage rates 2026",
+            word_count: 3,
+        },
+        SitePageSummary {
+            url: "https://example.com/rental-checklist",
+            title: "Tenant Rental Inspection Checklist | Acme",
+            h1: "Tenant Rental Inspection Checklist",
+            meta_description: "Inspect apartments before signing.",
+            internal_links: [],
+            body_text: "rental checklist tenant",
+            word_count: 3,
+        },
+    ]
+
+    let checks = run_site_seo_checks(pages)
+    let .Some(c) = seo_find_check(checks, "site-keyword-cannibalization") else {
+        assert false
+        return
+    }
+    assert c.severity == "warning"
+    assert c.detail.contains("mortgage-guide")
+    assert c.detail.contains("mortgage-rates-2026")
+    assert !c.detail.contains("rental-checklist")
 }

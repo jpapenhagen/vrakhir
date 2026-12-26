@@ -122,6 +122,7 @@ pub struct AuditReport {
 pub struct SitePageSummary {
     pub url: str,
     pub title: str,
+    pub h1: str,
     pub meta_description: str,
     pub internal_links: Vec<str>,
     pub body_text: str,

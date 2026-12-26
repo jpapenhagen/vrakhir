@@ -2149,6 +2149,49 @@ priv fn extract_prominent_terms(text: str) -> Vec<str> {
     top
 }
 
+priv fn strip_brand_suffix(title: str) -> str {
+    let trimmed = title.trim()
+    let pipe_parts = trimmed.split(" | ")
+    if pipe_parts.len() > 1 {
+        let kept: Vec<str> = []
+        for i in 0..(pipe_parts.len() - 1) {
+            kept.push(pipe_parts[i].clone())
+        }
+        let joined = std.text.join(kept, " | ").trim()
+        if !joined.is_empty() {
+            return joined
+        }
+    }
+    let dash_parts = trimmed.split(" - ")
+    if dash_parts.len() > 1 {
+        let kept: Vec<str> = []
+        for i in 0..(dash_parts.len() - 1) {
+            kept.push(dash_parts[i].clone())
+        }
+        let joined = std.text.join(kept, " - ").trim()
+        if !joined.is_empty() {
+            return joined
+        }
+    }
+    trimmed
+}
+
+priv fn extract_topic_tokens(title: str, h1: str) -> Vec<str> {
+    let combined = "${strip_brand_suffix(title)} $h1"
+    let norm = normalize_for_match(combined)
+    let words = split_non_empty_words(norm)
+    let out: Vec<str> = []
+    for w in words {
+        if w.len() >= 3 && !is_keyphrase_stopword(w) && !is_stopword(w) && !is_prominent_noise(w) {
+            let s = stem_token(w)
+            if !s.is_empty() && !out.contains(s) {
+                out.push(move s)
+            }
+        }
+    }
+    out
+}
+
 pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
     let out: Vec<CheckResult> = []
     if pages.is_empty() {
@@ -2350,6 +2393,63 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
                 "Internal link opportunities found",
                 "Suggested links between unlinked related pages: $joined.",
                 "Add contextual internal links between pages that share core topics.",
+            ))
+        }
+    }
+
+    // 5. Keyword / topic cannibalization across distinct pages
+    if pages.len() > 1 {
+        let topic_sets: Vec<Vec<str>> = []
+        let norm_titles: Vec<str> = []
+        for p in pages {
+            topic_sets.push(extract_topic_tokens(p.title, p.h1))
+            norm_titles.push(normalize_whitespace(to_ascii_lower(p.title)))
+        }
+        let overlaps: Vec<str> = []
+        for i in 0..pages.len() {
+            if overlaps.len() >= 5 {
+                break
+            }
+            for j in (i + 1)..pages.len() {
+                if overlaps.len() >= 5 {
+                    break
+                }
+                if !norm_titles[i].is_empty() && norm_titles[i] == norm_titles[j] {
+                    continue
+                }
+                let shared: Vec<str> = []
+                for t in topic_sets[i] {
+                    if topic_sets[j].contains(t) {
+                        shared.push(t.clone())
+                    }
+                }
+                if shared.len() >= 3 {
+                    let union_len = topic_sets[i].len() + topic_sets[j].len() - shared.len()
+                    if union_len > 0 && shared.len() * 100 >= union_len * 75 {
+                        let s_terms = std.text.join(shared, ", ")
+                        overlaps.push("${pages[i].url} <-> ${pages[j].url} (shared: $s_terms)")
+                    }
+                }
+            }
+        }
+        if overlaps.is_empty() {
+            out.push(make_check(
+                "site-keyword-cannibalization",
+                Category.Content,
+                Severity.Good,
+                "No keyword cannibalization detected",
+                "No distinct audited pages compete for the same core title/H1 topic.",
+                "",
+            ))
+        } else {
+            let joined = std.text.join(overlaps, "; ")
+            out.push(make_check(
+                "site-keyword-cannibalization",
+                Category.Content,
+                Severity.Warning,
+                "Potential keyword cannibalization detected",
+                "Distinct pages competing for the same topic: $joined.",
+                "Consolidate overlapping pages or differentiate their target keyphrases, titles, and H1 headings.",
             ))
         }
     }
