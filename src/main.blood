@@ -25,6 +25,7 @@ pub struct CheckArgs {
 pub struct SiteArgs {
     pub target: str,
     pub max_pages: u64,
+    pub no_link_check: bool,
     pub format: str,
     pub verbose: bool,
     pub errors_only: bool,
@@ -224,6 +225,7 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
 priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
     let target = ""
     let max_pages: u64 = 25
+    let no_link_check = false
     let format = "compact"
     let verbose = false
     let errors_only = false
@@ -249,6 +251,9 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
             }
             max_pages = parsed
             i += 2
+        } else if a == "--no-link-check" {
+            no_link_check = true
+            i += 1
         } else if a == "--format" || a == "-f" {
             format = validate_format(next_arg(args, i, a)?)?
             i += 2
@@ -301,6 +306,7 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
     SiteArgs {
         target: target,
         max_pages: max_pages,
+        no_link_check: no_link_check,
         format: format,
         verbose: verbose,
         errors_only: errors_only,
@@ -539,6 +545,7 @@ pub fn help_text() -> str {
     out.push("  --no-save              Do not record this run in vrakhir.db\n\n")
     out.push("SITE OPTIONS:\n")
     out.push("  --max-pages N          Max pages to audit (default: 25)\n")
+    out.push("  --no-link-check        Skip extra broken-link probes for faster site audits\n")
     out.push("  --format, --verbose, --errors-only, --top N, --fail-on, --note, --project, --db, --no-save\n\n")
     out.push("EXIT CODES:\n")
     out.push("  0  OK\n")
@@ -570,6 +577,7 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("USAGE:\n  vrakhir site <base-url|dir> [options]\n\n")
         out.push("OPTIONS:\n")
         out.push("  --max-pages N                   Max pages to audit (default: 25)\n")
+        out.push("  --no-link-check                 Skip extra broken-link probes for faster site audits\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
         out.push("  --verbose, -v                   Include passing checks in output\n")
         out.push("  --errors-only                   Show only [ERROR] checks in compact/markdown output\n")
@@ -714,33 +722,41 @@ priv fn check_site_broken_links_http(base_url: str, summaries: Vec<SitePageSumma
         audited.insert(normalize_site_path(s.url))
     }
     let probed: Set<str> = Set.new()
-    let broken: Vec<str> = []
-    let checked: u64 = 0
+    let probe_urls: Vec<str> = []
+    let probe_sources: Vec<str> = []
+    let probe_targets: Vec<str> = []
     for s in summaries {
-        if checked >= 20 {
+        if probe_urls.len() >= 20 {
             break
         }
         let src_path = normalize_site_path(s.url)
         for raw_link in s.internal_links {
-            if checked >= 20 {
+            if probe_urls.len() >= 20 {
                 break
             }
             let target_path = resolve_site_path(src_path, raw_link)
             if target_path.is_empty() || audited.contains(target_path) || probed.contains(target_path) {
                 continue
             }
-            probed.insert(target_path.clone())
-            checked += 1
             let probe_url = resolve_site_resource_url(base_url, target_path)
             if probe_url.is_empty() {
                 continue
             }
-            let status = probe_http_status(probe_url)
-            if status == 0 {
-                broken.push("${s.url} -> $target_path (unreachable)")
-            } else if status >= 400 {
-                broken.push("${s.url} -> $target_path (HTTP $status)")
-            }
+            probed.insert(target_path.clone())
+            probe_urls.push(move probe_url)
+            probe_sources.push(s.url.clone())
+            probe_targets.push(move target_path)
+        }
+    }
+    let statuses = probe_http_statuses_batch(probe_urls)
+    let broken: Vec<str> = []
+    let checked = probe_urls.len()
+    for i in 0..checked {
+        let status = statuses.lookup(probe_urls[i]) ?? 0
+        if status == 0 {
+            broken.push("${probe_sources[i]} -> ${probe_targets[i]} (unreachable)")
+        } else if status >= 400 {
+            broken.push("${probe_sources[i]} -> ${probe_targets[i]} (HTTP $status)")
         }
     }
     if broken.is_empty() {
@@ -1028,9 +1044,12 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             page_urls.push(cfg.target.clone())
         }
 
-        for page_url in page_urls {
-            let resp = fetch_http(page_url) catch {
-                FetchError { message } => {
+        let fetched = fetch_http_batch(page_urls)
+        for idx in 0..page_urls.len() {
+            let page_url = page_urls[idx]
+            let resp = match fetched[idx] {
+                .Ok(r) => r,
+                .Err(FetchError { message }) => {
                     all_checks.push(make_check(
                         "$page_url:fetch-error",
                         Category.Technical,
@@ -1207,7 +1226,7 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     for c in run_site_seo_checks(summaries) {
         all_checks.push(c.clone())
     }
-    if !summaries.is_empty() {
+    if !summaries.is_empty() && !cfg.no_link_check {
         let broken_check = if is_http_url(cfg.target) {
             check_site_broken_links_http(cfg.target, summaries)
         } else {

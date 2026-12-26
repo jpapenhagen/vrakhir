@@ -151,6 +151,195 @@ pub fn probe_http_status(url: str) -> u64 needs { std.sys.Process } {
     }
 }
 
+pub struct BatchFetchMeta {
+    pub status_code: u64,
+    pub content_type: str,
+    pub final_url: str,
+    pub num_redirects: u64,
+}
+
+pub fn parse_batch_status_lines(raw: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = trimmed.split("\t")
+        if parts.len() >= 2 {
+            let url = parts[0].trim()
+            let code = std.num.parse_u64(parts[1].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            if !url.is_empty() {
+                out.insert(move url, code)
+            }
+        }
+    }
+    out
+}
+
+pub fn probe_http_statuses_batch(urls: Vec<str>) -> Map<str, u64> needs { std.sys.Process } {
+    if urls.is_empty() {
+        return Map.new()
+    }
+    if urls.len() == 1 {
+        let single: Map<str, u64> = Map.new()
+        single.insert(urls[0].clone(), probe_http_status(urls[0]))
+        return single
+    }
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--parallel")
+    std.sys.arg(mut cmd, "--parallel-max")
+    std.sys.arg(mut cmd, "8")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "8")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "%{url}\t%{http_code}\n")
+    for u in urls {
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, "/dev/null")
+        std.sys.arg(mut cmd, u)
+    }
+    let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => output.stdout,
+        std.sys.IoError { .. } => return Map.new(),
+    }
+    parse_batch_status_lines(stdout)
+}
+
+pub fn parse_batch_fetch_lines(raw: str) -> Map<str, BatchFetchMeta> {
+    let out: Map<str, BatchFetchMeta> = Map.new()
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts = trimmed.split("\t")
+        if parts.len() >= 5 {
+            let fname = parts[0].trim()
+            let code = std.num.parse_u64(parts[1].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            let ctype = parts[2].trim()
+            let final_url = parts[3].trim()
+            let redirects = std.num.parse_u64(parts[4].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+            if !fname.is_empty() {
+                out.insert(
+                    move fname,
+                    BatchFetchMeta {
+                        status_code: code,
+                        content_type: move ctype,
+                        final_url: move final_url,
+                        num_redirects: redirects,
+                    },
+                )
+            }
+        }
+    }
+    out
+}
+
+pub fn fetch_http_batch(urls: Vec<str>) -> Vec<Result<HttpResponse, FetchError>> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let results: Vec<Result<HttpResponse, FetchError>> = []
+    if urls.is_empty() {
+        return results
+    }
+    if urls.len() == 1 {
+        results.push(try fetch_http(urls[0]))
+        return results
+    }
+
+    let tmp_res: Result<std.r#test.TempDir, std.sys.IoError> = try std.r#test.TempDir.with_prefix("vrakhir-fetch-")
+    let .Ok(tmp) = tmp_res else {
+        // Fallback to sequential fetch if temp dir creation fails
+        for u in urls {
+            results.push(try fetch_http(u))
+        }
+        return results
+    }
+    defer {
+        let _closed: Option<()> = try tmp.close()
+    }
+
+    let dir = tmp.path()
+    let flavor = std.path.host_flavor()
+    let body_paths: Vec<str> = []
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sSL")
+    std.sys.arg(mut cmd, "--parallel")
+    std.sys.arg(mut cmd, "--parallel-max")
+    std.sys.arg(mut cmd, "8")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "15")
+    std.sys.arg(mut cmd, "--max-filesize")
+    std.sys.arg(mut cmd, "5242880")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "%{filename_effective}\t%{http_code}\t%{content_type}\t%{url_effective}\t%{num_redirects}\n")
+
+    for i in 0..urls.len() {
+        let p = std.path.join_in(flavor, dir, "page-$i.body")
+        body_paths.push(p.clone())
+        std.sys.arg(mut cmd, "-o")
+        std.sys.arg(mut cmd, p)
+        std.sys.arg(mut cmd, urls[i])
+    }
+
+    let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
+        std.sys.Nonzero { output } => output.stdout,
+        std.sys.IoError { .. } => {
+            for u in urls {
+                results.push(.Err(FetchError { message: "failed to run curl for $u" }))
+            }
+            return results
+        },
+    }
+
+    let meta_map = parse_batch_fetch_lines(stdout)
+    for i in 0..urls.len() {
+        let url = urls[i]
+        let p = body_paths[i]
+        let .Some(meta) = meta_map.lookup(p) else {
+            results.push(.Err(FetchError { message: "connection error fetching $url" }))
+            continue
+        }
+        if meta.status_code == 0 {
+            results.push(.Err(FetchError { message: "connection error fetching $url" }))
+            continue
+        }
+        if meta.status_code >= 400 {
+            results.push(.Err(FetchError { message: "HTTP ${meta.status_code} fetching $url" }))
+            continue
+        }
+        let body = std.sys.Fs.read_text(p) catch {
+            std.sys.IoError { .. } => {
+                results.push(.Err(FetchError { message: "failed to read response body for $url" }))
+                continue
+            },
+            std.Malformed { .. } => {
+                results.push(.Err(FetchError { message: "response is not valid UTF-8 for $url" }))
+                continue
+            },
+        }
+        let final_url = if meta.final_url.is_empty() { url.clone() } else { meta.final_url.clone() }
+        results.push(.Ok(HttpResponse {
+            body: move body,
+            status_code: meta.status_code,
+            content_type: meta.content_type.clone(),
+            final_url: move final_url,
+            num_redirects: meta.num_redirects,
+        }))
+    }
+    results
+}
+
 pub fn probe_markdown_twin(url: str) -> bool needs { std.sys.Process } {
     let cmd = std.sys.command("curl")
     std.sys.arg(mut cmd, "-sS")

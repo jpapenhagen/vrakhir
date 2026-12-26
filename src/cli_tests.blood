@@ -557,3 +557,35 @@ test "cli_site_compact_groups_per_page_checks_and_supports_errors_only_and_top" 
     )
     assert(json_out.contains("https://example.com/f:seo-title-length"))
 }
+
+test "cli_site_no_link_check_and_parallel_batch_parsers" {
+    let s = parse_cli_args(["site", "https://example.com", "--max-pages", "30", "--no-link-check"])?
+    match s {
+        CliCommand.Site(cfg) => {
+            assert(cfg.no_link_check)
+            assert(cfg.max_pages == 30)
+        },
+        _ => assert(false),
+    }
+
+    let status_raw = "https://example.com/a\t200\nhttps://example.com/missing\t404\n"
+    let statuses = parse_batch_status_lines(status_raw)
+    assert((statuses.lookup("https://example.com/a") ?? 0) == 200)
+    assert((statuses.lookup("https://example.com/missing") ?? 0) == 404)
+
+    let fetch_raw = "/tmp/p0.body\t200\ttext/html; charset=utf-8\thttps://example.com/a\t0\n/tmp/p1.body\t301\ttext/html\thttps://example.com/b\t1\n"
+    let metas = parse_batch_fetch_lines(fetch_raw)
+    let .Some(m0) = metas.lookup("/tmp/p0.body") else {
+        assert(false)
+        return
+    }
+    assert(m0.status_code == 200)
+    assert(m0.final_url == "https://example.com/a")
+    assert(m0.num_redirects == 0)
+
+    let .Some(m1) = metas.lookup("/tmp/p1.body") else {
+        assert(false)
+        return
+    }
+    assert(m1.num_redirects == 1)
+}

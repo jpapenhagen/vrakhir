@@ -35,9 +35,9 @@ vrakhir check https://example.com/guide --format json
 # Pipe HTML from stdin and fail CI on errors
 curl -fsSL https://example.com | vrakhir check - --url https://example.com --fail-on error
 
-# Audit a whole site directory or live site (compact output groups repeated per-page checks)
+# Audit a whole site directory or live site (parallel HTTP fetches; compact output groups repeated per-page checks)
 vrakhir site ./dist --max-pages 50
-vrakhir site https://example.com --max-pages 20 --errors-only --top 10
+vrakhir site https://example.com --max-pages 20 --no-link-check --errors-only --top 10
 vrakhir site https://example.com --max-pages 20 --format markdown
 ```
 
