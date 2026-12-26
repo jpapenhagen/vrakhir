@@ -474,3 +474,86 @@ test "cli_markdown_escapes_html_angle_brackets_in_table_cells" {
     assert(md.contains("&lt;meta charset=\"utf-8\"&gt;"))
     assert(!md.contains("Missing <title>"))
 }
+
+test "cli_site_compact_groups_per_page_checks_and_supports_errors_only_and_top" {
+    let parsed_c = parse_cli_args(["check", "page.html", "--errors-only", "--top", "5"])?
+    match parsed_c {
+        CliCommand.Check(cfg) => {
+            assert(cfg.errors_only)
+            assert(cfg.top == 5)
+        },
+        _ => assert(false),
+    }
+    let parsed_s = parse_cli_args(["site", "./dist", "--errors-only", "--top", "3"])?
+    match parsed_s {
+        CliCommand.Site(cfg) => {
+            assert(cfg.errors_only)
+            assert(cfg.top == 3)
+        },
+        _ => assert(false),
+    }
+
+    let checks: Vec<CheckResult> = [
+        make_check("aeo-llms-summary", Category.Aeo, Severity.Warning, "Missing summary", "No blockquote.", "Add summary."),
+        make_check("https://example.com/a:seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "68 chars", "Shorten title."),
+        make_check("https://example.com/b:seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "72 chars", "Shorten title."),
+        make_check("https://example.com/c:seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "70 chars", "Shorten title."),
+        make_check("https://example.com/d:seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "71 chars", "Shorten title."),
+        make_check("https://example.com/e:seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "69 chars", "Shorten title."),
+        make_check("https://example.com/f:seo-title-length", Category.Technical, Severity.Warning, "Title is too long", "65 chars", "Shorten title."),
+        make_check("https://example.com/a:seo-h1-single", Category.Content, Severity.Error, "Missing <h1>", "No H1", "Add H1."),
+        make_check("https://example.com/b:seo-h1-single", Category.Content, Severity.Error, "Missing <h1>", "No H1", "Add H1."),
+    ]
+    let report = AuditReport {
+        target: "https://example.com",
+        lang: "en",
+        word_count: 500,
+        score: score_checks(checks),
+        checks: checks,
+    }
+
+    let grouped = format_report_with_options(
+        report,
+        "compact",
+        FormatOptions { verbose: false, errors_only: false, top: 0, group_site: true },
+        0,
+        .None,
+    )
+    assert(grouped.contains("[ERROR] seo-h1-single (content) x2: Missing <h1>"))
+    assert(grouped.contains("[WARN] seo-title-length (technical) x6: Title is too long"))
+    assert(grouped.contains("... (+1 more)"))
+    assert(grouped.contains("[WARN] aeo-llms-summary (aeo): Missing summary"))
+    let err_pos = grouped.find("[ERROR] seo-h1-single")?
+    let warn_pos = grouped.find("[WARN] seo-title-length")?
+    assert(err_pos < warn_pos)
+
+    let err_only = format_report_with_options(
+        report,
+        "compact",
+        FormatOptions { verbose: false, errors_only: true, top: 0, group_site: true },
+        0,
+        .None,
+    )
+    assert(err_only.contains("[ERROR] seo-h1-single"))
+    assert(!err_only.contains("[WARN]"))
+
+    let top1 = format_report_with_options(
+        report,
+        "compact",
+        FormatOptions { verbose: false, errors_only: false, top: 1, group_site: true },
+        0,
+        .None,
+    )
+    assert(top1.contains("[ERROR] seo-h1-single"))
+    assert(top1.contains("(+2 more issue group(s) omitted"))
+
+    // JSON keeps full ungrouped checks array
+    let json_out = format_report_with_options(
+        report,
+        "json",
+        FormatOptions { verbose: false, errors_only: true, top: 1, group_site: true },
+        0,
+        .None,
+    )
+    assert(json_out.contains("https://example.com/f:seo-title-length"))
+}

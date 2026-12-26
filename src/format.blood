@@ -11,6 +11,61 @@ pub struct AuditJsonOutput {
     pub diff: Option<RunDiff>,
 }
 
+@derive(Copy)
+pub struct FormatOptions {
+    pub verbose: bool,
+    pub errors_only: bool,
+    pub top: u64,
+    pub group_site: bool,
+}
+
+pub fn default_format_options(verbose: bool) -> FormatOptions {
+    FormatOptions {
+        verbose: verbose,
+        errors_only: false,
+        top: 0,
+        group_site: false,
+    }
+}
+
+priv struct SplitCheckId {
+    is_page: bool,
+    page: str,
+    check_id: str,
+}
+
+priv fn split_page_check_id(id: str) -> SplitCheckId {
+    let last_colon = id.len()
+    for i in 0..id.len() {
+        if id.byte(i) == 58 {
+            last_colon = i
+        }
+    }
+    if last_colon >= id.len() || last_colon == 0 || last_colon + 1 >= id.len() {
+        return SplitCheckId { is_page: false, page: "", check_id: id.clone() }
+    }
+    let suffix = id[(last_colon + 1)..id.len()].clone()
+    if suffix.contains("/") {
+        return SplitCheckId { is_page: false, page: "", check_id: id.clone() }
+    }
+    SplitCheckId {
+        is_page: true,
+        page: id[0..last_colon].clone(),
+        check_id: move suffix,
+    }
+}
+
+priv struct GroupedIssue {
+    severity: str,
+    check_id: str,
+    category: str,
+    title: str,
+    detail: str,
+    fix: str,
+    pages: Vec<str>,
+    order_idx: u64,
+}
+
 priv fn upper_light(light: str) -> str {
     let lower = to_ascii_lower(light)
     if lower == "green" {
@@ -114,13 +169,142 @@ priv fn order_checks_by_severity(checks: Vec<CheckResult>) -> Vec<CheckResult> {
     ordered
 }
 
+priv fn format_report_compact_grouped(
+    mut out: str,
+    ordered: Vec<CheckResult>,
+    opts: FormatOptions,
+) {
+    let groups: Vec<GroupedIssue> = []
+    let key_to_idx: Map<str, u64> = Map.new()
+
+    for i in 0..ordered.len() {
+        let c = ordered[i]
+        if c.severity == "good" {
+            continue
+        }
+        if opts.errors_only && c.severity != "error" {
+            continue
+        }
+        let split = split_page_check_id(c.id)
+        if !split.is_page {
+            groups.push(GroupedIssue {
+                severity: c.severity.clone(),
+                check_id: c.id.clone(),
+                category: c.category.clone(),
+                title: c.title.clone(),
+                detail: c.detail.clone(),
+                fix: c.fix.clone(),
+                pages: [],
+                order_idx: groups.len(),
+            })
+        } else {
+            let gkey = "${c.severity}|${split.check_id}"
+            if key_to_idx.lookup(gkey) is .Some(gidx) {
+                if !groups[gidx].pages.contains(split.page) {
+                    groups[gidx].pages.push(split.page.clone())
+                }
+                if groups[gidx].fix.is_empty() && !c.fix.is_empty() {
+                    groups[gidx].fix = c.fix.clone()
+                }
+            } else {
+                let gidx = groups.len()
+                key_to_idx.insert(move gkey, gidx)
+                groups.push(GroupedIssue {
+                    severity: c.severity.clone(),
+                    check_id: split.check_id.clone(),
+                    category: c.category.clone(),
+                    title: c.title.clone(),
+                    detail: c.detail.clone(),
+                    fix: c.fix.clone(),
+                    pages: [split.page.clone()],
+                    order_idx: gidx,
+                })
+            }
+        }
+    }
+
+    groups.sort_by { a, b =>
+        let ra: u64 = if a.severity == "error" { 2 } else { 1 }
+        let rb: u64 = if b.severity == "error" { 2 } else { 1 }
+        if ra > rb {
+            Ordering.Less
+        } else if ra < rb {
+            Ordering.Greater
+        } else if a.pages.len() > b.pages.len() {
+            Ordering.Less
+        } else if a.pages.len() < b.pages.len() {
+            Ordering.Greater
+        } else if a.order_idx < b.order_idx {
+            Ordering.Less
+        } else if a.order_idx > b.order_idx {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let total_groups = groups.len()
+    if total_groups == 0 {
+        if opts.errors_only {
+            out.push("No errors found.\n")
+        } else {
+            out.push("All checks passed.\n")
+        }
+        return
+    }
+
+    let limit = if opts.top > 0 && opts.top < total_groups { opts.top } else { total_groups }
+    for i in 0..limit {
+        let g = groups[i]
+        let tag = severity_tag(g.severity)
+        if g.pages.is_empty() {
+            out.push("[$tag] ${g.check_id} (${g.category}): ${g.title}")
+            if !g.detail.is_empty() {
+                out.push(" - ${g.detail}")
+            }
+            out.push("\n")
+            if !g.fix.is_empty() {
+                out.push("  fix: ${g.fix}\n")
+            }
+        } else if g.pages.len() == 1 {
+            out.push("[$tag] ${g.pages[0]}:${g.check_id} (${g.category}): ${g.title}")
+            if !g.detail.is_empty() {
+                out.push(" - ${g.detail}")
+            }
+            out.push("\n")
+            if !g.fix.is_empty() {
+                out.push("  fix: ${g.fix}\n")
+            }
+        } else {
+            out.push("[$tag] ${g.check_id} (${g.category}) x${g.pages.len()}: ${g.title}\n")
+            out.push("  pages: ${format_capped_list(g.pages, 5)}\n")
+            if !g.fix.is_empty() {
+                out.push("  fix: ${g.fix}\n")
+            }
+        }
+    }
+    if limit < total_groups {
+        let omitted = total_groups - limit
+        out.push("... (+$omitted more issue group(s) omitted; re-run without --top or with --format json)\n")
+    }
+}
+
 pub fn format_report_compact(report: AuditReport, verbose: bool) -> str {
-    format_report_compact_with_diff(report, verbose, 0, .None)
+    format_report_compact_with_options(report, default_format_options(verbose), 0, .None)
 }
 
 pub fn format_report_compact_with_diff(
     report: AuditReport,
     verbose: bool,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    format_report_compact_with_options(report, default_format_options(verbose), run_id, diff)
+}
+
+pub fn format_report_compact_with_options(
+    report: AuditReport,
+    opts: FormatOptions,
     run_id: u64,
     diff: Option<RunDiff>,
 ) -> str {
@@ -142,14 +326,27 @@ pub fn format_report_compact_with_diff(
     }
 
     let ordered = order_checks_by_severity(report.checks)
-    let shown: u64 = 0
-    let n = ordered.len()
-    for i in 0..n {
-        let c = ordered[i]
-        let is_good = c.severity == "good"
-        if is_good && !verbose {
+    if opts.group_site && !opts.verbose {
+        format_report_compact_grouped(mut out, ordered, opts)
+        return out
+    }
+
+    let eligible: Vec<CheckResult> = []
+    for c in ordered {
+        if c.severity == "good" && (!opts.verbose || opts.errors_only) {
             continue
         }
+        if opts.errors_only && c.severity != "error" {
+            continue
+        }
+        eligible.push(c.clone())
+    }
+
+    let total = eligible.len()
+    let limit = if opts.top > 0 && opts.top < total { opts.top } else { total }
+    for i in 0..limit {
+        let c = eligible[i]
+        let is_good = c.severity == "good"
         let tag = severity_tag(c.severity)
         out.push("[$tag] ${c.id} (${c.category}): ${c.title}")
         if !c.detail.is_empty() {
@@ -159,11 +356,17 @@ pub fn format_report_compact_with_diff(
         if !is_good && !c.fix.is_empty() {
             out.push("  fix: ${c.fix}\n")
         }
-        shown += 1
     }
 
-    if shown == 0 {
-        out.push("All checks passed.\n")
+    if total == 0 {
+        if opts.errors_only {
+            out.push("No errors found.\n")
+        } else {
+            out.push("All checks passed.\n")
+        }
+    } else if limit < total {
+        let omitted = total - limit
+        out.push("... (+$omitted more check(s) omitted; re-run without --top or with --format json)\n")
     }
 
     out
@@ -202,12 +405,21 @@ pub fn format_report_json_with_diff(
 }
 
 pub fn format_report_markdown(report: AuditReport, verbose: bool) -> str {
-    format_report_markdown_with_diff(report, verbose, 0, .None)
+    format_report_markdown_with_options(report, default_format_options(verbose), 0, .None)
 }
 
 pub fn format_report_markdown_with_diff(
     report: AuditReport,
     verbose: bool,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    format_report_markdown_with_options(report, default_format_options(verbose), run_id, diff)
+}
+
+pub fn format_report_markdown_with_options(
+    report: AuditReport,
+    opts: FormatOptions,
     run_id: u64,
     diff: Option<RunDiff>,
 ) -> str {
@@ -237,39 +449,44 @@ pub fn format_report_markdown_with_diff(
     }
 
     let ordered = order_checks_by_severity(report.checks)
-    let has_issues = false
-    let n = ordered.len()
-    for i in 0..n {
-        if ordered[i].severity != "good" {
-            has_issues = true
-            break
+    let issues: Vec<CheckResult> = []
+    for c in ordered {
+        if c.severity == "good" {
+            continue
         }
+        if opts.errors_only && c.severity != "error" {
+            continue
+        }
+        issues.push(c.clone())
     }
 
-    if has_issues {
+    if !issues.is_empty() {
         out.push("## Issues & Fixes\n\n")
         out.push("| Severity | Check | Category | Detail | Fix |\n")
         out.push("| --- | --- | --- | --- | --- |\n")
-        for i in 0..n {
-            let c = ordered[i]
-            if c.severity == "good" {
-                continue
-            }
+        let limit = if opts.top > 0 && opts.top < issues.len() { opts.top } else { issues.len() }
+        for i in 0..limit {
+            let c = issues[i]
             let tag = severity_tag(c.severity)
             let detail = if c.detail.is_empty() { md_escape(c.title) } else { "${md_escape(c.title)}: ${md_escape(c.detail)}" }
             let fix = md_escape(c.fix)
             out.push("| $tag | `${c.id}` | ${c.category} | $detail | $fix |\n")
         }
+        if limit < issues.len() {
+            let omitted = issues.len() - limit
+            out.push("\n_... (+$omitted more issue(s) omitted; re-run without `--top` or with `--format json`)_\n")
+        }
         out.push("\n")
+    } else if opts.errors_only {
+        out.push("## Issues & Fixes\n\nNo errors found.\n\n")
     } else {
         out.push("## Issues & Fixes\n\nNo errors or warnings found.\n\n")
     }
 
-    if verbose {
+    if opts.verbose && !opts.errors_only {
         out.push("## Passing Checks\n\n")
         let passed: u64 = 0
-        for i in 0..n {
-            let c = report.checks[i]
+        for c in report.checks {
             if c.severity != "good" {
                 continue
             }
@@ -300,6 +517,23 @@ pub fn format_report(report: AuditReport, fmt: str, verbose: bool) -> str {
     }
 }
 
+pub fn format_report_with_options(
+    report: AuditReport,
+    fmt: str,
+    opts: FormatOptions,
+    run_id: u64,
+    diff: Option<RunDiff>,
+) -> str {
+    let lower = to_ascii_lower(fmt.trim())
+    if lower == "json" {
+        format_report_json_with_diff(report, run_id, diff)
+    } else if lower == "markdown" || lower == "md" {
+        format_report_markdown_with_options(report, opts, run_id, diff)
+    } else {
+        format_report_compact_with_options(report, opts, run_id, diff)
+    }
+}
+
 pub fn format_report_with_diff(
     report: AuditReport,
     fmt: str,
@@ -310,14 +544,7 @@ pub fn format_report_with_diff(
     if run_id == 0 && diff.is_none() {
         return format_report(report, fmt, verbose)
     }
-    let lower = to_ascii_lower(fmt.trim())
-    if lower == "json" {
-        format_report_json_with_diff(report, run_id, diff)
-    } else if lower == "markdown" || lower == "md" {
-        format_report_markdown_with_diff(report, verbose, run_id, diff)
-    } else {
-        format_report_compact_with_diff(report, verbose, run_id, diff)
-    }
+    format_report_with_options(report, fmt, default_format_options(verbose), run_id, diff)
 }
 
 pub fn format_history(runs: Vec<RunSummary>, fmt: str) -> str {

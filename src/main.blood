@@ -12,6 +12,8 @@ pub struct CheckArgs {
     pub lang: str,
     pub format: str,
     pub verbose: bool,
+    pub errors_only: bool,
+    pub top: u64,
     pub fail_on: str,
     pub url: str,
     pub note: str,
@@ -25,6 +27,8 @@ pub struct SiteArgs {
     pub max_pages: u64,
     pub format: str,
     pub verbose: bool,
+    pub errors_only: bool,
+    pub top: u64,
     pub fail_on: str,
     pub note: str,
     pub project: str,
@@ -124,6 +128,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
     let lang = "auto"
     let format = "compact"
     let verbose = false
+    let errors_only = false
+    let top: u64 = 0
     let fail_on = ""
     let url = ""
     let note = ""
@@ -150,6 +156,20 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
         } else if a == "--verbose" || a == "-v" {
             verbose = true
             i += 1
+        } else if a == "--errors-only" {
+            errors_only = true
+            i += 1
+        } else if a == "--top" {
+            let raw = next_arg(args, i, a)?
+            let parsed = std.num.parse_u64(raw) catch {
+                std.Malformed { .. } => fail CliError { message: "invalid --top '$raw'" },
+                std.Overflow { .. } => fail CliError { message: "invalid --top '$raw'" },
+            }
+            if parsed == 0 {
+                fail CliError { message: "--top must be >= 1" }
+            }
+            top = parsed
+            i += 2
         } else if a == "--fail-on" {
             fail_on = validate_fail_on(next_arg(args, i, a)?)?
             i += 2
@@ -190,6 +210,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
         lang: lang,
         format: format,
         verbose: verbose,
+        errors_only: errors_only,
+        top: top,
         fail_on: fail_on,
         url: url,
         note: note,
@@ -204,6 +226,8 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
     let max_pages: u64 = 25
     let format = "compact"
     let verbose = false
+    let errors_only = false
+    let top: u64 = 0
     let fail_on = ""
     let note = ""
     let project = ""
@@ -231,6 +255,20 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
         } else if a == "--verbose" || a == "-v" {
             verbose = true
             i += 1
+        } else if a == "--errors-only" {
+            errors_only = true
+            i += 1
+        } else if a == "--top" {
+            let raw = next_arg(args, i, a)?
+            let parsed = std.num.parse_u64(raw) catch {
+                std.Malformed { .. } => fail CliError { message: "invalid --top '$raw'" },
+                std.Overflow { .. } => fail CliError { message: "invalid --top '$raw'" },
+            }
+            if parsed == 0 {
+                fail CliError { message: "--top must be >= 1" }
+            }
+            top = parsed
+            i += 2
         } else if a == "--fail-on" {
             fail_on = validate_fail_on(next_arg(args, i, a)?)?
             i += 2
@@ -265,6 +303,8 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
         max_pages: max_pages,
         format: format,
         verbose: verbose,
+        errors_only: errors_only,
+        top: top,
         fail_on: fail_on,
         note: note,
         project: project,
@@ -490,6 +530,8 @@ pub fn help_text() -> str {
     out.push("  --url <url>            Page or canonical URL for slug & link checks\n")
     out.push("  --format compact|json|markdown  Output format (default: compact)\n")
     out.push("  --verbose              Include passing checks in compact/markdown output\n")
+    out.push("  --errors-only          Show only [ERROR] checks in compact/markdown output\n")
+    out.push("  --top N                Show only the top N checks/groups in compact/markdown output\n")
     out.push("  --fail-on error|warning  Exit 1 if errors (or warnings) are present\n")
     out.push("  --note \"<text>\"        Attach a reason/context note to the saved run\n")
     out.push("  --project <name>       Project label for history (default: cwd name)\n")
@@ -497,7 +539,7 @@ pub fn help_text() -> str {
     out.push("  --no-save              Do not record this run in vrakhir.db\n\n")
     out.push("SITE OPTIONS:\n")
     out.push("  --max-pages N          Max pages to audit (default: 25)\n")
-    out.push("  --format, --verbose, --fail-on, --note, --project, --db, --no-save\n\n")
+    out.push("  --format, --verbose, --errors-only, --top N, --fail-on, --note, --project, --db, --no-save\n\n")
     out.push("EXIT CODES:\n")
     out.push("  0  OK\n")
     out.push("  1  Failed --fail-on threshold\n")
@@ -516,6 +558,8 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("  --url <url>                     Page or canonical URL for slug & link checks\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
         out.push("  --verbose, -v                   Include passing checks in output\n")
+        out.push("  --errors-only                   Show only [ERROR] checks in compact/markdown output\n")
+        out.push("  --top N                         Limit displayed issues/groups to top N\n")
         out.push("  --fail-on error|warning         Exit 1 if errors (or warnings) are present\n")
         out.push("  --note \"<text>\"                 Attach a note to the saved run\n")
         out.push("  --project <name>                Project label for history\n")
@@ -528,6 +572,8 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("  --max-pages N                   Max pages to audit (default: 25)\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
         out.push("  --verbose, -v                   Include passing checks in output\n")
+        out.push("  --errors-only                   Show only [ERROR] checks in compact/markdown output\n")
+        out.push("  --top N                         Limit displayed issues/groups to top N\n")
         out.push("  --fail-on error|warning         Exit 1 if errors (or warnings) are present\n")
         out.push("  --note \"<text>\"                 Attach a note to the saved run\n")
         out.push("  --project <name>                Project label for history\n")
@@ -889,7 +935,17 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         diff = diff_latest_for_target_in_project(db_path, report.target, project)
     }
 
-    let rendered = format_report_with_diff(report, cfg.format, cfg.verbose, run_id, diff)
+    let rendered = if !cfg.errors_only && cfg.top == 0 {
+        format_report_with_diff(report, cfg.format, cfg.verbose, run_id, diff)
+    } else {
+        let fmt_opts = FormatOptions {
+            verbose: cfg.verbose,
+            errors_only: cfg.errors_only,
+            top: cfg.top,
+            group_site: false,
+        }
+        format_report_with_options(report, cfg.format, fmt_opts, run_id, diff)
+    }
     write_stdout(rendered)
 
     if should_fail_threshold(report.score, cfg.fail_on) {
@@ -1179,7 +1235,13 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         diff = diff_latest_for_target_in_project(db_path, report.target, project)
     }
 
-    let rendered = format_report_with_diff(report, cfg.format, cfg.verbose, run_id, diff)
+    let fmt_opts = FormatOptions {
+        verbose: cfg.verbose,
+        errors_only: cfg.errors_only,
+        top: cfg.top,
+        group_site: true,
+    }
+    let rendered = format_report_with_options(report, cfg.format, fmt_opts, run_id, diff)
     write_stdout(rendered)
 
     if should_fail_threshold(report.score, cfg.fail_on) {
