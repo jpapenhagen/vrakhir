@@ -450,3 +450,32 @@ test "score_checks computes per-pillar scores and traffic lights accurately" {
     assert score.warnings == 2
     assert score.errors == 2
 }
+
+test "seo-canonical accepts localhost and loopback URLs with or without port" {
+    let urls: Vec<str> = [
+        "http://localhost",
+        "http://localhost:4000/listings/demo",
+        "http://127.0.0.1/guide",
+        "http://127.0.0.1:8080/guide",
+        "https://example.com/guide",
+    ]
+    for u in urls {
+        let html = "<!DOCTYPE html><html lang=\"en\"><head><title>Valid Canonical Test Page Title</title><link rel=\"canonical\" href=\"$u\"></head><body><h1>Test</h1><p>Body text.</p></body></html>"
+        let doc = parse_document(html, u)
+        let checks = run_seo_checks(doc, default_audit_options())
+        let .Some(c) = seo_find_check(checks, "seo-canonical") else {
+            assert false
+            return
+        }
+        assert c.severity == "good"
+    }
+
+    let bad_html = "<!DOCTYPE html><html lang=\"en\"><head><title>Bad Canonical Test Page Title</title><link rel=\"canonical\" href=\"/relative/path\"></head><body><h1>Test</h1><p>Body text.</p></body></html>"
+    let bad_doc = parse_document(bad_html, "http://localhost:4000/relative/path")
+    let bad_checks = run_seo_checks(bad_doc, default_audit_options())
+    let .Some(bc) = seo_find_check(bad_checks, "seo-canonical") else {
+        assert false
+        return
+    }
+    assert bc.severity == "error"
+}

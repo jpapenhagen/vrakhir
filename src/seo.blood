@@ -277,7 +277,10 @@ priv fn is_valid_http_url(url: str) -> bool {
         return false
     }
     let host = extract_host(trimmed)
-    !host.is_empty() && host.contains(".")
+    if host.is_empty() {
+        return false
+    }
+    host == "localhost" || host == "127.0.0.1" || host.contains(".")
 }
 
 // ============================================================================
