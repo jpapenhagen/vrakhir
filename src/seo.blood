@@ -1696,12 +1696,35 @@ priv struct TermCount {
     count: u64,
 }
 
+priv fn is_prominent_noise(w: str) -> bool {
+    if w == "http"
+        || w == "https"
+        || w == "www"
+        || w == "localhost"
+        || w == "com"
+        || w == "org"
+        || w == "net"
+        || w == "html"
+        || w == "htm"
+    {
+        return true
+    }
+    let n = w.len()
+    for i in 0..n {
+        let b = w.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
 priv fn extract_prominent_terms(text: str) -> Vec<str> {
     let norm = normalize_for_match(text)
     let words = norm.split(" ")
     let counts: Map<str, u64> = Map.new()
     for w in words {
-        if w.len() >= 4 && !is_stopword(w) {
+        if w.len() >= 4 && !is_stopword(w) && !is_prominent_noise(w) {
             let prev = counts.lookup(w) ?? 0
             counts.insert(w.clone(), prev + 1)
         }

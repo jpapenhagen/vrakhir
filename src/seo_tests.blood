@@ -578,3 +578,31 @@ test "natural content-word keyphrase matching works across title, meta, headings
         assert c.severity == "good"
     }
 }
+
+test "site-internal-link-suggestions filters URL, host, and numeric noise" {
+    let pages: Vec<SitePageSummary> = [
+        SitePageSummary {
+            url: "http://localhost:4000/page-a",
+            title: "Gardening Guide",
+            meta_description: "Tomatoes and compost tips.",
+            internal_links: [],
+            body_text: "http https www localhost 4000 2026 99999 com org net tomatoes compost",
+            word_count: 12,
+        },
+        SitePageSummary {
+            url: "http://localhost:4000/page-b",
+            title: "Astronomy Handbook",
+            meta_description: "Telescopes and star charts.",
+            internal_links: [],
+            body_text: "http https www localhost 4000 2026 99999 com org net telescopes galaxies",
+            word_count: 12,
+        },
+    ]
+
+    let checks = run_site_seo_checks(pages)
+    let .Some(c_sugg) = seo_find_check(checks, "site-internal-link-suggestions") else {
+        assert false
+        return
+    }
+    assert c_sugg.severity == "good"
+}
