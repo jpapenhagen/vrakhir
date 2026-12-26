@@ -89,6 +89,11 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -101,6 +106,28 @@ jobs:
           sha256sum vrakhir-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Extract release notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          awk -v tag="$RELEASE_TAG" '
+            $0 ~ "^## \\[" tag "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > dist/RELEASE_NOTES.md || true
+          if [ ! -s dist/RELEASE_NOTES.md ]; then
+            PREV_TAG=$(git describe --tags --abbrev=0 "${RELEASE_TAG}^" 2>/dev/null || true)
+            if [ -n "$PREV_TAG" ]; then
+              echo "## Changes since ${PREV_TAG}" > dist/RELEASE_NOTES.md
+              echo "" >> dist/RELEASE_NOTES.md
+              git log --no-merges --pretty=format:"- %s (%h)" "${PREV_TAG}..${RELEASE_TAG}" >> dist/RELEASE_NOTES.md
+            else
+              echo "## Changes in ${RELEASE_TAG}" > dist/RELEASE_NOTES.md
+              echo "" >> dist/RELEASE_NOTES.md
+              git log --no-merges --pretty=format:"- %s (%h)" -n 20 "${RELEASE_TAG}" >> dist/RELEASE_NOTES.md
+            fi
+          fi
+
       - name: Create or update GitHub Release
         working-directory: dist
         env:
@@ -109,8 +136,9 @@ jobs:
         run: |
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" vrakhir-*.tar.gz SHA256SUMS.txt --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file RELEASE_NOTES.md
           else
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" vrakhir-*.tar.gz SHA256SUMS.txt \
               --title "vrakhir ${RELEASE_TAG}" \
-              --generate-notes
+              --notes-file RELEASE_NOTES.md
           fi
