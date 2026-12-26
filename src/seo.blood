@@ -85,6 +85,52 @@ priv fn push_codepoint(mut out: std.bytes.Bytes, cp: u32) {
     }
 }
 
+priv fn normalize_for_match_into(s: str, mut out: str) {
+    std.text.clear(mut out)
+    let b: [u8] = s
+    let n = b.len()
+    if n == 0 {
+        return
+    }
+    let prev_space = true
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c < 128 {
+            if c >= 97 && c <= 122 {
+                std.text.push_byte(mut out, c)
+                prev_space = false
+            } else if c >= 65 && c <= 90 {
+                std.text.push_byte(mut out, c + 32)
+                prev_space = false
+            } else if c >= 48 && c <= 57 {
+                std.text.push_byte(mut out, c)
+                prev_space = false
+            } else if !prev_space {
+                std.text.push_byte(mut out, 32)
+                prev_space = true
+            }
+            i += 1
+        } else {
+            let dec = std.text.decode_char(s, i)
+            let fc = fold_codepoint_to_ascii_lower(dec.c)
+            let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
+            if is_word {
+                if fc < 128 {
+                    std.text.push_byte(mut out, fc.to_u8())
+                } else {
+                    std.text.push_scalar(mut out, fc)
+                }
+                prev_space = false
+            } else if !prev_space {
+                std.text.push_byte(mut out, 32)
+                prev_space = true
+            }
+            i += if dec.len > 0 { dec.len } else { 1 }
+        }
+    }
+}
+
 priv fn normalize_for_match(s: str) -> str {
     let b: [u8] = s
     let n = b.len()
@@ -287,6 +333,53 @@ priv fn prepare_terms(raw_terms: Vec<str>) -> Vec<PreparedTerm> {
     out
 }
 
+priv fn is_blank_str(s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    for i in 0..n {
+        let c = b[i]
+        if c >= 128 {
+            return s.trim().is_empty()
+        }
+        if c != 32 && c != 9 && c != 10 && c != 13 && c != 12 && c != 11 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn stem_into_len_view(w: view str, mut stem_buf: str) -> i64 {
+    let b: [u8] = w
+    let n = b.len()
+    if n < 4 || b[n - 1] != 115 {
+        return n.to_i64()
+    }
+    if n >= 5 && b[n - 2] == 101 {
+        let prev = b[n - 3]
+        if prev == 105 {
+            std.text.clear(mut stem_buf)
+            stem_buf.push(w[0..(n - 3)])
+            std.text.push_byte(mut stem_buf, 121)
+            return -1
+        }
+        if prev == 99 {
+            std.text.clear(mut stem_buf)
+            stem_buf.push(w[0..(n - 3)])
+            std.text.push_byte(mut stem_buf, 122)
+            return -1
+        }
+        if prev == 100 || prev == 108 || prev == 110 || prev == 114 || prev == 120 || prev == 122 || prev == 104 || prev == 115 {
+            return (n - 2).to_i64()
+        }
+        return (n - 1).to_i64()
+    }
+    let prev = b[n - 2]
+    if prev != 115 && prev != 117 && prev != 105 {
+        return (n - 1).to_i64()
+    }
+    n.to_i64()
+}
+
 priv fn find_str_index(items: Vec<str>, target: str) -> Option<u64> {
     let n = items.len()
     for i in 0..n {
@@ -297,7 +390,17 @@ priv fn find_str_index(items: Vec<str>, target: str) -> Option<u64> {
     .None
 }
 
-priv fn text_contains_all_stemmed(text_norm: str, cwords: Vec<str>) -> bool {
+priv fn find_str_index_view(items: Vec<str>, target: view str) -> Option<u64> {
+    let n = items.len()
+    for i in 0..n {
+        if items[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn text_contains_all_stemmed_reuse(text_norm: view str, cwords: Vec<str>, mut stem_buf: str) -> bool {
     let cn = cwords.len()
     if cn == 0 || text_norm.is_empty() {
         return false
@@ -317,9 +420,10 @@ priv fn text_contains_all_stemmed(text_norm: str, cwords: Vec<str>) -> bool {
                 i += 1
             }
             if i > start {
-                let tok = std.text.from_utf8_lossy(b[start..i])
-                let st = stem_token(tok)
-                if find_str_index(cwords, st) is .Some(idx) {
+                let tok = text_norm[start..i]
+                let sk = stem_into_len_view(tok, mut stem_buf)
+                let st: view str = if sk < 0 { stem_buf } else { tok[0..sk.to_u64()] }
+                if find_str_index_view(cwords, st) is .Some(idx) {
                     let bit = 1u64 << idx
                     if (seen_mask & bit) == 0 {
                         seen_mask = seen_mask | bit
@@ -345,9 +449,10 @@ priv fn text_contains_all_stemmed(text_norm: str, cwords: Vec<str>) -> bool {
             i += 1
         }
         if i > start {
-            let tok = std.text.from_utf8_lossy(b[start..i])
-            let st = stem_token(tok)
-            if find_str_index(cwords, st) is .Some(idx) {
+            let tok = text_norm[start..i]
+            let sk = stem_into_len_view(tok, mut stem_buf)
+            let st: view str = if sk < 0 { stem_buf } else { tok[0..sk.to_u64()] }
+            if find_str_index_view(cwords, st) is .Some(idx) {
                 if !seen[idx] {
                     seen[idx] = true
                     seen_count += 1
@@ -361,49 +466,15 @@ priv fn text_contains_all_stemmed(text_norm: str, cwords: Vec<str>) -> bool {
     false
 }
 
-priv fn words_contain_all_stemmed(words: Vec<str>, cwords: Vec<str>) -> bool {
-    let cn = cwords.len()
-    if cn == 0 || words.is_empty() {
-        return false
-    }
-    if cn <= 64 {
-        let seen_mask: u64 = 0
-        let seen_count: u64 = 0
-        let n = words.len()
-        for i in 0..n {
-            if find_str_index(cwords, words[i]) is .Some(idx) {
-                let bit = 1u64 << idx
-                if (seen_mask & bit) == 0 {
-                    seen_mask = seen_mask | bit
-                    seen_count += 1
-                    if seen_count == cn {
-                        return true
-                    }
-                }
-            }
-        }
-        return false
-    }
-    let seen: Vec<bool> = Vec.filled(cn, false)
-    let seen_count: u64 = 0
-    let n = words.len()
-    for i in 0..n {
-        if find_str_index(cwords, words[i]) is .Some(idx) {
-            if !seen[idx] {
-                seen[idx] = true
-                seen_count += 1
-                if seen_count == cn {
-                    return true
-                }
-            }
-        }
-    }
-    false
+priv fn text_contains_all_stemmed(text_norm: str, cwords: Vec<str>) -> bool {
+    let stem_buf = ""
+    text_contains_all_stemmed_reuse(text_norm, cwords, mut stem_buf)
 }
 
 priv fn earliest_stemmed_word_pos(text_norm: str, cwords: Vec<str>) -> u64 {
     let b: [u8] = text_norm
     let n = b.len()
+    let stem_buf = ""
     let i: u64 = 0
     while i < n {
         while i < n && b[i] == 32 {
@@ -414,7 +485,10 @@ priv fn earliest_stemmed_word_pos(text_norm: str, cwords: Vec<str>) -> u64 {
             i += 1
         }
         if i > start {
-            if cwords.contains(stem_token(text_norm[start..i].clone())) {
+            let tok = text_norm[start..i]
+            let sk = stem_into_len_view(tok, mut stem_buf)
+            let st: view str = if sk < 0 { stem_buf } else { tok[0..sk.to_u64()] }
+            if find_str_index_view(cwords, st).is_some() {
                 return start
             }
         }
@@ -422,115 +496,98 @@ priv fn earliest_stemmed_word_pos(text_norm: str, cwords: Vec<str>) -> u64 {
     n
 }
 
-priv fn split_and_stem_words(norm: str) -> Vec<str> {
-    let b: [u8] = norm
-    let n = b.len()
-    if n == 0 {
-        return []
-    }
-    let out: Vec<str> = Vec.with_capacity(n / 6 + 4)
-    let i: u64 = 0
-    while i < n {
-        while i < n && b[i] == 32 {
-            i += 1
-        }
-        let start = i
-        while i < n && b[i] != 32 {
-            i += 1
-        }
-        if i > start {
-            out.push(stem_token(norm[start..i].clone()))
-        }
-    }
-    out
-}
-
-priv fn count_windowed_stemmed_occurrences(words: Vec<str>, cwords: Vec<str>) -> u64 {
-    let cn = cwords.len()
-    let n = words.len()
-    if cn == 0 || n == 0 {
+priv fn count_windowed_sparse_hits(
+    hit_pos: Vec<u64>,
+    hit_id: Vec<u64>,
+    total_words: u64,
+    cn: u64,
+    term_map: Vec<u64>,
+) -> u64 {
+    let nhits = hit_pos.len()
+    if cn == 0 || total_words == 0 || nhits == 0 {
         return 0
     }
     if cn == 1 {
         let single_hits: u64 = 0
-        let target = cwords[0]
-        for i in 0..n {
-            if words[i] == target {
+        for k in 0..nhits {
+            if term_map[hit_id[k]] == 0 {
                 single_hits += 1
             }
         }
         return single_hits
     }
-    if n < cn {
+    if total_words < cn {
         return 0
     }
     let min_win = cn * 3
     let window_size: u64 = if min_win > 15 { min_win } else { 15 }
     let hits: u64 = 0
-    let i: u64 = 0
+    let k: u64 = 0
     if cn <= 64 {
-        while i < n {
-            if find_str_index(cwords, words[i]) is .Some(first_idx) {
-                let limit = if i + window_size < n { i + window_size } else { n }
+        while k < nhits {
+            let first_idx = term_map[hit_id[k]]
+            if first_idx < cn {
+                let limit_pos = hit_pos[k] + window_size
                 let mask: u64 = 1u64 << first_idx
                 let found_count: u64 = 1
-                let max_idx = i
-                let j = i + 1
-                while j < limit {
-                    if find_str_index(cwords, words[j]) is .Some(idx) {
+                let max_k = k
+                let m = k + 1
+                while m < nhits && hit_pos[m] < limit_pos {
+                    let idx = term_map[hit_id[m]]
+                    if idx < cn {
                         let bit = 1u64 << idx
                         if (mask & bit) == 0 {
                             mask = mask | bit
                             found_count += 1
-                            max_idx = j
+                            max_k = m
                             if found_count == cn {
                                 break
                             }
                         }
                     }
-                    j += 1
+                    m += 1
                 }
                 if found_count == cn {
                     hits += 1
-                    i = max_idx + 1
+                    k = max_k + 1
                     continue
                 }
             }
-            i += 1
+            k += 1
         }
         return hits
     }
     let seen: Vec<bool> = Vec.filled(cn, false)
-    while i < n {
-        if find_str_index(cwords, words[i]) is .Some(first_idx) {
-            let limit = if i + window_size < n { i + window_size } else { n }
-            for k in 0..cn {
-                seen[k] = false
+    while k < nhits {
+        let first_idx = term_map[hit_id[k]]
+        if first_idx < cn {
+            let limit_pos = hit_pos[k] + window_size
+            for s in 0..cn {
+                seen[s] = false
             }
             seen[first_idx] = true
             let found_count: u64 = 1
-            let max_idx = i
-            let j = i + 1
-            while j < limit {
-                if find_str_index(cwords, words[j]) is .Some(idx) {
-                    if !seen[idx] {
-                        seen[idx] = true
-                        found_count += 1
-                        max_idx = j
-                        if found_count == cn {
-                            break
-                        }
+            let max_k = k
+            let m = k + 1
+            while m < nhits && hit_pos[m] < limit_pos {
+                let idx = term_map[hit_id[m]]
+                if idx < cn && !seen[idx] {
+                    seen[idx] = true
+                    found_count += 1
+                    max_k = m
+                    if found_count == cn {
+                        break
                     }
                 }
-                j += 1
+                m += 1
             }
             if found_count == cn {
                 hits += 1
-                i = max_idx + 1
+                k = max_k + 1
                 continue
             }
         }
-        i += 1
+        k += 1
     }
     hits
 }
@@ -579,25 +636,67 @@ priv fn text_contains_primary_or_synonyms(text: str, primary: PreparedTerm, syno
     false
 }
 
-priv fn text_contains_any_kp_or_syn(text: str, keyphrases: Vec<PreparedTerm>, synonyms: Vec<PreparedTerm>) -> bool {
+priv fn norm_contains_prepared_term_reuse(h: view str, term: PreparedTerm, mut stem_buf: str) -> bool {
+    if term.norm.is_empty() || h.is_empty() {
+        return false
+    }
+    let hb: [u8] = h
+    let nb: [u8] = term.norm
+    let hlen = hb.len()
+    let nlen = nb.len()
+    if nlen <= hlen {
+        let pos: u64 = 0
+        while pos + nlen <= hlen {
+            let found = std.bytes.find(hb, pos, hlen, nb)
+            if found >= hlen {
+                break
+            }
+            let left_ok = found == 0 || is_word_boundary_byte(hb[found - 1])
+            let right_idx = found + nlen
+            let right_ok = right_idx == hlen || is_word_boundary_byte(hb[right_idx])
+            if left_ok && right_ok {
+                return true
+            }
+            pos = found + 1
+        }
+    }
+    text_contains_all_stemmed_reuse(h, term.stemmed_words, mut stem_buf)
+}
+
+priv fn text_contains_any_kp_or_syn_reuse(
+    text: str,
+    keyphrases: Vec<PreparedTerm>,
+    synonyms: Vec<PreparedTerm>,
+    mut norm_buf: str,
+    mut stem_buf: str,
+) -> bool {
     if text.is_empty() {
         return false
     }
-    let h = normalize_for_match(text)
-    if h.is_empty() {
+    normalize_for_match_into(text, mut norm_buf)
+    let nlen = norm_buf.len()
+    let hlen = if nlen > 0 && norm_buf.byte(nlen - 1) == 32 { nlen - 1 } else { nlen }
+    if hlen == 0 {
         return false
     }
+    let h: view str = norm_buf[0..hlen]
     for i in 0..keyphrases.len() {
-        if norm_contains_prepared_term(h, keyphrases[i]) {
+        if norm_contains_prepared_term_reuse(h, keyphrases[i], mut stem_buf) {
             return true
         }
     }
     for i in 0..synonyms.len() {
-        if norm_contains_prepared_term(h, synonyms[i]) {
+        if norm_contains_prepared_term_reuse(h, synonyms[i], mut stem_buf) {
             return true
         }
     }
     false
+}
+
+priv fn text_contains_any_kp_or_syn(text: str, keyphrases: Vec<PreparedTerm>, synonyms: Vec<PreparedTerm>) -> bool {
+    let norm_buf = ""
+    let stem_buf = ""
+    text_contains_any_kp_or_syn_reuse(text, keyphrases, synonyms, mut norm_buf, mut stem_buf)
 }
 
 priv fn collect_keyphrases(opts: AuditOptions) -> Vec<str> {
@@ -1042,31 +1141,278 @@ priv fn check_url_slug(
 // Heading Checks
 // ============================================================================
 
+priv struct TermStemMatcher {
+    target_stems: Vec<str>,
+    term_masks: Vec<u64>,
+    min_len: u64,
+    max_len: u64,
+    first_lo: u64,
+    first_hi: u64,
+    has_non_ascii: bool,
+    valid: bool,
+}
+
+priv fn build_term_stem_matcher(keyphrases: Vec<PreparedTerm>, synonyms: Vec<PreparedTerm>) -> TermStemMatcher {
+    let target_stems: Vec<str> = Vec.with_capacity(16)
+    let term_masks: Vec<u64> = Vec.with_capacity(keyphrases.len() + synonyms.len())
+    let ok = true
+    for i in 0..keyphrases.len() {
+        let mask: u64 = 0
+        for sw in keyphrases[i].stemmed_words {
+            let sid = if find_str_index(target_stems, sw) is .Some(idx) {
+                idx
+            } else {
+                let idx = target_stems.len()
+                if idx >= 64 {
+                    ok = false
+                    break
+                }
+                target_stems.push(sw.clone())
+                idx
+            }
+            mask = mask | (1u64 << sid)
+        }
+        if mask != 0 {
+            term_masks.push(mask)
+        }
+    }
+    for i in 0..synonyms.len() {
+        let mask: u64 = 0
+        for sw in synonyms[i].stemmed_words {
+            let sid = if find_str_index(target_stems, sw) is .Some(idx) {
+                idx
+            } else {
+                let idx = target_stems.len()
+                if idx >= 64 {
+                    ok = false
+                    break
+                }
+                target_stems.push(sw.clone())
+                idx
+            }
+            mask = mask | (1u64 << sid)
+        }
+        if mask != 0 {
+            term_masks.push(mask)
+        }
+    }
+    let min_len: u64 = 1000000
+    let max_len: u64 = 0
+    let first_lo: u64 = 0
+    let first_hi: u64 = 0
+    let has_non_ascii = false
+    for sw in target_stems {
+        let slen = sw.len()
+        if slen > 0 {
+            if slen < min_len {
+                min_len = slen
+            }
+            if slen + 2 > max_len {
+                max_len = slen + 2
+            }
+            let c0 = sw.byte(0)
+            if c0 < 64 {
+                first_lo = first_lo | (1u64 << c0.to_u64())
+            } else if c0 < 128 {
+                first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+            } else {
+                has_non_ascii = true
+            }
+        }
+    }
+    TermStemMatcher {
+        target_stems: move target_stems,
+        term_masks: move term_masks,
+        min_len: min_len,
+        max_len: max_len,
+        first_lo: first_lo,
+        first_hi: first_hi,
+        has_non_ascii: has_non_ascii,
+        valid: ok && !term_masks.is_empty(),
+    }
+}
+
+priv fn matcher_hits_any(
+    m: TermStemMatcher,
+    raw: str,
+    mut word_buf: str,
+    mut stem_buf: str,
+) -> bool {
+    if !m.valid || raw.is_empty() {
+        return false
+    }
+    let b: [u8] = raw
+    let n = b.len()
+    let seen_mask: u64 = 0
+    let tcount = m.term_masks.len()
+    let i: u64 = 0
+    while i < n {
+        let start = i
+        let has_upper = false
+        let has_non_ascii = false
+        while i < n {
+            let c = b[i]
+            if c >= 97 && c <= 122 {
+                i += 1
+            } else if c >= 65 && c <= 90 {
+                has_upper = true
+                i += 1
+            } else if c >= 48 && c <= 57 {
+                i += 1
+            } else if c >= 128 {
+                has_non_ascii = true
+                break
+            } else {
+                break
+            }
+        }
+        if !has_non_ascii {
+            let wlen = i - start
+            if wlen >= m.min_len && wlen <= m.max_len {
+                let raw_c0 = b[start]
+                let c0 = if raw_c0 >= 65 && raw_c0 <= 90 { raw_c0 + 32 } else { raw_c0 }
+                let c0_ok = if c0 < 64 {
+                    (m.first_lo & (1u64 << c0.to_u64())) != 0
+                } else {
+                    (m.first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                }
+                if c0_ok {
+                    let matched_sid: Option<u64> = if !has_upper {
+                        let w: view str = raw[start..i]
+                        let sk = stem_into_len_view(w, mut stem_buf)
+                        let st: view str = if sk < 0 { stem_buf } else { w[0..sk.to_u64()] }
+                        find_str_index_view(m.target_stems, st)
+                    } else {
+                        std.text.clear(mut word_buf)
+                        for k in start..i {
+                            let c = b[k]
+                            std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+                        }
+                        let sk = stem_into_len_view(word_buf, mut stem_buf)
+                        let st: view str = if sk < 0 { stem_buf } else { word_buf[0..sk.to_u64()] }
+                        find_str_index_view(m.target_stems, st)
+                    }
+                    if matched_sid is .Some(sid) {
+                        seen_mask = seen_mask | (1u64 << sid)
+                        for t in 0..tcount {
+                            let req = m.term_masks[t]
+                            if (seen_mask & req) == req {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            if i < n {
+                i += 1
+            }
+        } else {
+            std.text.clear(mut word_buf)
+            for k in start..i {
+                let c = b[k]
+                std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+            }
+            while i < n {
+                let c = b[i]
+                if c < 128 {
+                    if c >= 97 && c <= 122 {
+                        std.text.push_byte(mut word_buf, c)
+                        i += 1
+                    } else if c >= 65 && c <= 90 {
+                        std.text.push_byte(mut word_buf, c + 32)
+                        i += 1
+                    } else if c >= 48 && c <= 57 {
+                        std.text.push_byte(mut word_buf, c)
+                        i += 1
+                    } else {
+                        i += 1
+                        break
+                    }
+                } else {
+                    let dec = std.text.decode_char(raw, i)
+                    let fc = fold_codepoint_to_ascii_lower(dec.c)
+                    i += if dec.len > 0 { dec.len } else { 1 }
+                    let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
+                    if is_word {
+                        if fc < 128 {
+                            std.text.push_byte(mut word_buf, fc.to_u8())
+                        } else {
+                            std.text.push_scalar(mut word_buf, fc)
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+            let wlen = word_buf.len()
+            if wlen >= m.min_len && wlen <= m.max_len {
+                let c0 = word_buf.byte(0)
+                let c0_ok = if c0 < 64 {
+                    (m.first_lo & (1u64 << c0.to_u64())) != 0
+                } else if c0 < 128 {
+                    (m.first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                } else {
+                    m.has_non_ascii
+                }
+                if c0_ok {
+                    let sk = stem_into_len_view(word_buf, mut stem_buf)
+                    let st: view str = if sk < 0 { stem_buf } else { word_buf[0..sk.to_u64()] }
+                    if find_str_index_view(m.target_stems, st) is .Some(sid) {
+                        seen_mask = seen_mask | (1u64 << sid)
+                        for t in 0..tcount {
+                            let req = m.term_masks[t]
+                            if (seen_mask & req) == req {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 priv fn check_headings(
     doc: HtmlDocument,
     keyphrases: Vec<PreparedTerm>,
     synonyms: Vec<PreparedTerm>,
+    matcher: TermStemMatcher,
     mut out: Vec<CheckResult>,
 ) {
     let h1_count: u64 = 0
-    let h1_text = ""
-    let subheadings: Vec<str> = []
+    let has_kp = !keyphrases.is_empty()
+    let h1_idx: Option<u64> = .None
+    let sub_count: u64 = 0
+    let matched_subs: u64 = 0
     let skipped_desc: Vec<str> = []
     let prev_level: u8 = 0
 
-    for h in doc.headings {
-        if h.level == 1 {
+    let hlen = doc.headings.len()
+    let word_buf = ""
+    let stem_buf = ""
+    for i in 0..hlen {
+        let lvl = doc.headings[i].level
+        if lvl == 1 {
             h1_count += 1
-            if h1_text.is_empty() {
-                h1_text = h.text.clone()
+            if has_kp && h1_idx.is_none() && !doc.headings[i].text.is_empty() {
+                h1_idx = .Some(i)
             }
-        } else if h.level == 2 || h.level == 3 {
-            subheadings.push(h.text.clone())
+        } else if has_kp && (lvl == 2 || lvl == 3) {
+            sub_count += 1
+            let hit = if matcher.valid {
+                matcher_hits_any(matcher, doc.headings[i].text, mut word_buf, mut stem_buf)
+            } else {
+                text_contains_any_kp_or_syn_reuse(doc.headings[i].text, keyphrases, synonyms, mut word_buf, mut stem_buf)
+            }
+            if hit {
+                matched_subs += 1
+            }
         }
-        if prev_level > 0 && h.level > prev_level + 1 {
-            skipped_desc.push("h$prev_level->h${h.level}")
+        if prev_level > 0 && lvl > prev_level + 1 {
+            skipped_desc.push("h$prev_level->h$lvl")
         }
-        prev_level = h.level
+        prev_level = lvl
     }
 
     if h1_count == 0 {
@@ -1108,21 +1454,21 @@ priv fn check_headings(
             "Heading hierarchy skips levels: $joined.",
             "Use sequential heading levels (h1 -> h2 -> h3) without skipping levels.",
         ))
-    } else if !doc.headings.is_empty() {
+    } else if hlen > 0 {
         out.push(make_check(
             "seo-heading-hierarchy",
             Category.Content,
             Severity.Good,
             "Heading hierarchy is sequential",
-            "No skipped heading levels across ${doc.headings.len()} headings.",
+            "No skipped heading levels across $hlen headings.",
             "",
         ))
     }
 
-    if !keyphrases.is_empty() {
+    if has_kp {
         let primary = keyphrases[0].raw
-        if !h1_text.is_empty() {
-            if text_contains_primary_or_synonyms(h1_text, keyphrases[0], synonyms) {
+        if h1_idx is .Some(idx) {
+            if text_contains_primary_or_synonyms(doc.headings[idx].text, keyphrases[0], synonyms) {
                 out.push(make_check(
                     "seo-h1-keyphrase",
                     Category.Content,
@@ -1143,20 +1489,14 @@ priv fn check_headings(
             }
         }
 
-        if !subheadings.is_empty() {
-            let matched_subs: u64 = 0
-            for sh in subheadings {
-                if text_contains_any_kp_or_syn(sh, keyphrases, synonyms) {
-                    matched_subs += 1
-                }
-            }
+        if sub_count > 0 {
             if matched_subs > 0 {
                 out.push(make_check(
                     "seo-subheading-keyphrase",
                     Category.Content,
                     Severity.Good,
                     "Keyphrase found in subheadings",
-                    "$matched_subs of ${subheadings.len()} H2/H3 subheadings include a keyphrase or synonym.",
+                    "$matched_subs of $sub_count H2/H3 subheadings include a keyphrase or synonym.",
                     "",
                 ))
             } else {
@@ -1165,7 +1505,7 @@ priv fn check_headings(
                     Category.Content,
                     Severity.Warning,
                     "Keyphrase missing from subheadings",
-                    "None of the ${subheadings.len()} H2/H3 subheadings contain the keyphrase or synonyms.",
+                    "None of the $sub_count H2/H3 subheadings contain the keyphrase or synonyms.",
                     "Use '$primary' or a synonym in at least one H2 or H3 subheading.",
                 ))
             }
@@ -1177,14 +1517,100 @@ priv fn check_headings(
 // Content, Word Count & Keyphrase Density Checks
 // ============================================================================
 
+priv fn build_term_stem_map(target_stems: Vec<str>, cwords: Vec<str>) -> Vec<u64> {
+    let cn = cwords.len()
+    let tlen = target_stems.len()
+    let map: Vec<u64> = Vec.filled(tlen, cn)
+    for j in 0..cn {
+        if find_str_index(target_stems, cwords[j]) is .Some(sid) {
+            map[sid] = j
+        }
+    }
+    map
+}
+
+priv fn split_norm_words(norm: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = norm
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && b[i] == 32 {
+            i += 1
+        }
+        let start = i
+        while i < n && b[i] != 32 {
+            i += 1
+        }
+        if i > start {
+            out.push(norm[start..i].clone())
+        }
+    }
+    out
+}
+
+priv fn count_exact_phrase_sparse(
+    exact_pos: Vec<u64>,
+    exact_id: Vec<u64>,
+    seq: Vec<u64>,
+) -> u64 {
+    let m = seq.len()
+    let nh = exact_pos.len()
+    if m == 0 || nh < m {
+        return 0
+    }
+    let first_id = seq[0]
+    if m == 1 {
+        let hits: u64 = 0
+        for k in 0..nh {
+            if exact_id[k] == first_id {
+                hits += 1
+            }
+        }
+        return hits
+    }
+    let hits: u64 = 0
+    let k: u64 = 0
+    while k + m <= nh {
+        if exact_id[k] == first_id {
+            let base_pos = exact_pos[k]
+            let ok = true
+            for j in 1..m {
+                if exact_id[k + j] != seq[j] || exact_pos[k + j] != base_pos + j {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                hits += 1
+                k += m
+                continue
+            }
+        }
+        k += 1
+    }
+    hits
+}
+
+priv fn build_exact_seq(exact_vocab: Vec<str>, norm: str) -> Vec<u64> {
+    let words = split_norm_words(norm)
+    let out: Vec<u64> = Vec.with_capacity(words.len())
+    for w in words {
+        if find_str_index(exact_vocab, w) is .Some(eid) {
+            out.push(eid)
+        }
+    }
+    out
+}
+
 priv fn check_content_and_keyphrases(
     doc: HtmlDocument,
+    words: u64,
     title_norm: str,
     keyphrases: Vec<PreparedTerm>,
     synonyms: Vec<PreparedTerm>,
     mut out: Vec<CheckResult>,
 ) {
-    let words = count_words(doc.body_text)
     if words < 100 {
         out.push(make_check(
             "seo-word-count",
@@ -1219,19 +1645,272 @@ priv fn check_content_and_keyphrases(
     }
 
     let primary = keyphrases[0].raw
-    let body_norm = normalize_for_match(doc.body_text)
-    let body_stemmed = split_and_stem_words(body_norm)
+
+    // Collect unique target stems and exact phrase words across all keyphrases & synonyms
+    let target_stems: Vec<str> = Vec.with_capacity(16)
+    let exact_vocab: Vec<str> = Vec.with_capacity(16)
+    for i in 0..keyphrases.len() {
+        for sw in keyphrases[i].stemmed_words {
+            if !target_stems.contains(sw) {
+                target_stems.push(sw.clone())
+            }
+        }
+        for ew in split_norm_words(keyphrases[i].norm) {
+            if !exact_vocab.contains(ew) {
+                exact_vocab.push(ew.clone())
+            }
+        }
+    }
+    for i in 0..synonyms.len() {
+        for sw in synonyms[i].stemmed_words {
+            if !target_stems.contains(sw) {
+                target_stems.push(sw.clone())
+            }
+        }
+        for ew in split_norm_words(synonyms[i].norm) {
+            if !exact_vocab.contains(ew) {
+                exact_vocab.push(ew.clone())
+            }
+        }
+    }
+
+    // Stream doc.body_text ONCE directly on [u8] with first-byte + length pre-filter
+    let hit_pos: Vec<u64> = Vec.with_capacity(64)
+    let hit_id: Vec<u64> = Vec.with_capacity(64)
+    let exact_pos: Vec<u64> = Vec.with_capacity(64)
+    let exact_id: Vec<u64> = Vec.with_capacity(64)
+    let seen_target: Vec<bool> = Vec.filled(target_stems.len(), false)
+    let total_norm_words: u64 = 0
+    if (!target_stems.is_empty() || !exact_vocab.is_empty()) && !doc.body_text.is_empty() {
+        let min_len: u64 = 1000000
+        let max_len: u64 = 0
+        let first_lo: u64 = 0
+        let first_hi: u64 = 0
+        let has_non_ascii_target = false
+        for sw in target_stems {
+            let slen = sw.len()
+            if slen > 0 {
+                if slen < min_len {
+                    min_len = slen
+                }
+                if slen + 2 > max_len {
+                    max_len = slen + 2
+                }
+                let c0 = sw.byte(0)
+                if c0 < 64 {
+                    first_lo = first_lo | (1u64 << c0.to_u64())
+                } else if c0 < 128 {
+                    first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+                } else {
+                    has_non_ascii_target = true
+                }
+            }
+        }
+        for ew in exact_vocab {
+            let elen = ew.len()
+            if elen > 0 {
+                if elen < min_len {
+                    min_len = elen
+                }
+                if elen > max_len {
+                    max_len = elen
+                }
+                let c0 = ew.byte(0)
+                if c0 < 64 {
+                    first_lo = first_lo | (1u64 << c0.to_u64())
+                } else if c0 < 128 {
+                    first_hi = first_hi | (1u64 << (c0 - 64).to_u64())
+                } else {
+                    has_non_ascii_target = true
+                }
+            }
+        }
+
+        let raw = doc.body_text
+        let bb: [u8] = raw
+        let bn = bb.len()
+        let word_buf = ""
+        let stem_buf = ""
+        let bi: u64 = 0
+        while bi < bn {
+            let start = bi
+            let has_upper = false
+            let has_non_ascii = false
+            while bi < bn {
+                let c = bb[bi]
+                if c >= 97 && c <= 122 {
+                    bi += 1
+                } else if c >= 65 && c <= 90 {
+                    has_upper = true
+                    bi += 1
+                } else if c >= 48 && c <= 57 {
+                    bi += 1
+                } else if c >= 128 {
+                    has_non_ascii = true
+                    break
+                } else {
+                    break
+                }
+            }
+            if !has_non_ascii {
+                let wlen = bi - start
+                if wlen > 0 {
+                    if wlen >= min_len && wlen <= max_len {
+                        let raw_c0 = bb[start]
+                        let c0 = if raw_c0 >= 65 && raw_c0 <= 90 { raw_c0 + 32 } else { raw_c0 }
+                        let c0_ok = if c0 < 64 {
+                            (first_lo & (1u64 << c0.to_u64())) != 0
+                        } else {
+                            (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                        }
+                        if c0_ok {
+                            if !has_upper {
+                                let w: view str = raw[start..bi]
+                                if find_str_index_view(exact_vocab, w) is .Some(eid) {
+                                    exact_pos.push(total_norm_words)
+                                    exact_id.push(eid)
+                                }
+                                let sk = stem_into_len_view(w, mut stem_buf)
+                                let st: view str = if sk < 0 { stem_buf } else { w[0..sk.to_u64()] }
+                                if find_str_index_view(target_stems, st) is .Some(sid) {
+                                    hit_pos.push(total_norm_words)
+                                    hit_id.push(sid)
+                                    seen_target[sid] = true
+                                }
+                            } else {
+                                std.text.clear(mut word_buf)
+                                for k in start..bi {
+                                    let c = bb[k]
+                                    std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+                                }
+                                if find_str_index_view(exact_vocab, word_buf) is .Some(eid) {
+                                    exact_pos.push(total_norm_words)
+                                    exact_id.push(eid)
+                                }
+                                let sk = stem_into_len_view(word_buf, mut stem_buf)
+                                let st: view str = if sk < 0 { stem_buf } else { word_buf[0..sk.to_u64()] }
+                                if find_str_index_view(target_stems, st) is .Some(sid) {
+                                    hit_pos.push(total_norm_words)
+                                    hit_id.push(sid)
+                                    seen_target[sid] = true
+                                }
+                            }
+                        }
+                    }
+                    total_norm_words += 1
+                }
+                if bi < bn {
+                    bi += 1
+                }
+            } else {
+                std.text.clear(mut word_buf)
+                for k in start..bi {
+                    let c = bb[k]
+                    std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+                }
+                while bi < bn {
+                    let c = bb[bi]
+                    if c < 128 {
+                        if c >= 97 && c <= 122 {
+                            std.text.push_byte(mut word_buf, c)
+                            bi += 1
+                        } else if c >= 65 && c <= 90 {
+                            std.text.push_byte(mut word_buf, c + 32)
+                            bi += 1
+                        } else if c >= 48 && c <= 57 {
+                            std.text.push_byte(mut word_buf, c)
+                            bi += 1
+                        } else {
+                            bi += 1
+                            break
+                        }
+                    } else {
+                        let dec = std.text.decode_char(raw, bi)
+                        let fc = fold_codepoint_to_ascii_lower(dec.c)
+                        bi += if dec.len > 0 { dec.len } else { 1 }
+                        let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
+                        if is_word {
+                            if fc < 128 {
+                                std.text.push_byte(mut word_buf, fc.to_u8())
+                            } else {
+                                std.text.push_scalar(mut word_buf, fc)
+                            }
+                        } else {
+                            break
+                        }
+                    }
+                }
+                let wlen = word_buf.len()
+                if wlen > 0 {
+                    if wlen >= min_len && wlen <= max_len {
+                        let c0 = word_buf.byte(0)
+                        let c0_ok = if c0 < 64 {
+                            (first_lo & (1u64 << c0.to_u64())) != 0
+                        } else if c0 < 128 {
+                            (first_hi & (1u64 << (c0 - 64).to_u64())) != 0
+                        } else {
+                            has_non_ascii_target
+                        }
+                        if c0_ok {
+                            if find_str_index_view(exact_vocab, word_buf) is .Some(eid) {
+                                exact_pos.push(total_norm_words)
+                                exact_id.push(eid)
+                            }
+                            let sk = stem_into_len_view(word_buf, mut stem_buf)
+                            let st: view str = if sk < 0 { stem_buf } else { word_buf[0..sk.to_u64()] }
+                            if find_str_index_view(target_stems, st) is .Some(sid) {
+                                hit_pos.push(total_norm_words)
+                                hit_id.push(sid)
+                                seen_target[sid] = true
+                            }
+                        }
+                    }
+                    total_norm_words += 1
+                }
+            }
+        }
+    }
+
+    // Precompute primary exact hits (reused by both intro fallback and density)
+    let primary_exact_hits = if !keyphrases[0].norm.is_empty() {
+        let pseq = build_exact_seq(exact_vocab, keyphrases[0].norm)
+        count_exact_phrase_sparse(exact_pos, exact_id, pseq)
+    } else {
+        0
+    }
 
     // Keyphrase in first paragraph
     let intro_found = if !doc.paragraphs.is_empty() {
         text_contains_primary_or_synonyms(doc.paragraphs[0], keyphrases[0], synonyms)
     } else {
-        if norm_contains_prepared_term(body_norm, keyphrases[0]) {
+        let p_all = !keyphrases[0].stemmed_words.is_empty() && for sw in keyphrases[0].stemmed_words {
+            let sid = find_str_index(target_stems, sw) ?? target_stems.len()
+            if sid >= target_stems.len() || !seen_target[sid] {
+                break false
+            }
+        } else {
+            true
+        }
+        if primary_exact_hits > 0 || p_all {
             true
         } else {
             for i in 0..synonyms.len() {
-                if norm_contains_prepared_term(body_norm, synonyms[i]) {
-                    break true
+                if !synonyms[i].norm.is_empty() {
+                    let sseq = build_exact_seq(exact_vocab, synonyms[i].norm)
+                    if count_exact_phrase_sparse(exact_pos, exact_id, sseq) > 0 {
+                        break true
+                    }
+                    let s_all = !synonyms[i].stemmed_words.is_empty() && for sw in synonyms[i].stemmed_words {
+                        let sid = find_str_index(target_stems, sw) ?? target_stems.len()
+                        if sid >= target_stems.len() || !seen_target[sid] {
+                            break false
+                        }
+                    } else {
+                        true
+                    }
+                    if s_all {
+                        break true
+                    }
                 }
             } else {
                 false
@@ -1263,8 +1942,15 @@ priv fn check_content_and_keyphrases(
         let matched_word_slots: u64 = 0
         let total_hits: u64 = 0
         if !keyphrases[0].norm.is_empty() {
-            let exact_hits = count_phrase_occurrences(body_norm, keyphrases[0].norm)
-            let natural_hits = count_windowed_stemmed_occurrences(body_stemmed, keyphrases[0].stemmed_words)
+            let exact_hits = primary_exact_hits
+            let pmap = build_term_stem_map(target_stems, keyphrases[0].stemmed_words)
+            let natural_hits = count_windowed_sparse_hits(
+                hit_pos,
+                hit_id,
+                total_norm_words,
+                keyphrases[0].stemmed_words.len(),
+                pmap,
+            )
             if exact_hits >= natural_hits && exact_hits > 0 {
                 total_hits += exact_hits
                 matched_word_slots += exact_hits * keyphrases[0].word_count
@@ -1275,8 +1961,16 @@ priv fn check_content_and_keyphrases(
         }
         for i in 0..synonyms.len() {
             if !synonyms[i].norm.is_empty() {
-                let exact_hits = count_phrase_occurrences(body_norm, synonyms[i].norm)
-                let natural_hits = count_windowed_stemmed_occurrences(body_stemmed, synonyms[i].stemmed_words)
+                let sseq = build_exact_seq(exact_vocab, synonyms[i].norm)
+                let exact_hits = count_exact_phrase_sparse(exact_pos, exact_id, sseq)
+                let smap = build_term_stem_map(target_stems, synonyms[i].stemmed_words)
+                let natural_hits = count_windowed_sparse_hits(
+                    hit_pos,
+                    hit_id,
+                    total_norm_words,
+                    synonyms[i].stemmed_words.len(),
+                    smap,
+                )
                 if exact_hits >= natural_hits && exact_hits > 0 {
                     total_hits += exact_hits
                     matched_word_slots += exact_hits * synonyms[i].word_count
@@ -1325,9 +2019,26 @@ priv fn check_content_and_keyphrases(
         let missing: Vec<str> = []
         let covered: u64 = 0
         for i in 1..keyphrases.len() {
-            let in_body = !keyphrases[i].norm.is_empty()
-                && (count_phrase_occurrences(body_norm, keyphrases[i].norm) > 0
-                    || words_contain_all_stemmed(body_stemmed, keyphrases[i].stemmed_words))
+            let all_stems_seen = if keyphrases[i].stemmed_words.is_empty() {
+                false
+            } else {
+                for sw in keyphrases[i].stemmed_words {
+                    let sid = find_str_index(target_stems, sw) ?? target_stems.len()
+                    if sid >= target_stems.len() || !seen_target[sid] {
+                        break false
+                    }
+                } else {
+                    true
+                }
+            }
+            let in_body = if keyphrases[i].norm.is_empty() {
+                false
+            } else if all_stems_seen {
+                true
+            } else {
+                let kseq = build_exact_seq(exact_vocab, keyphrases[i].norm)
+                count_exact_phrase_sparse(exact_pos, exact_id, kseq) > 0
+            }
             let in_title = norm_contains_prepared_term(title_norm, keyphrases[i])
             if in_body || in_title {
                 covered += 1
@@ -1367,6 +2078,7 @@ priv fn check_images(
     doc: HtmlDocument,
     keyphrases: Vec<PreparedTerm>,
     synonyms: Vec<PreparedTerm>,
+    matcher: TermStemMatcher,
     mut out: Vec<CheckResult>,
 ) {
     let total = doc.images.len()
@@ -1387,13 +2099,22 @@ priv fn check_images(
     let kp_in_alt = false
     let has_kp = !keyphrases.is_empty()
 
+    let word_buf = ""
+    let stem_buf = ""
     for img in doc.images {
         if !img.has_alt {
             missing_alt += 1
-        } else if !img.alt.trim().is_empty() {
+        } else if !is_blank_str(img.alt) {
             non_empty_alt += 1
-            if has_kp && !kp_in_alt && text_contains_any_kp_or_syn(img.alt, keyphrases, synonyms) {
-                kp_in_alt = true
+            if has_kp && !kp_in_alt {
+                let hit = if matcher.valid {
+                    matcher_hits_any(matcher, img.alt, mut word_buf, mut stem_buf)
+                } else {
+                    text_contains_any_kp_or_syn_reuse(img.alt, keyphrases, synonyms, mut word_buf, mut stem_buf)
+                }
+                if hit {
+                    kp_in_alt = true
+                }
             }
         }
     }
@@ -1455,7 +2176,7 @@ priv fn check_images(
 // Link Checks
 // ============================================================================
 
-priv fn is_generic_anchor(text: str) -> bool {
+priv fn is_generic_anchor(text: str, mut norm_buf: str) -> bool {
     let b: [u8] = text
     let n = b.len()
     let i: u64 = 0
@@ -1477,10 +2198,13 @@ priv fn is_generic_anchor(text: str) -> bool {
     if i >= n {
         return false
     }
-    let norm = normalize_for_match(text)
-    if norm.is_empty() {
+    normalize_for_match_into(text, mut norm_buf)
+    let nlen = norm_buf.len()
+    let hlen = if nlen > 0 && norm_buf.byte(nlen - 1) == 32 { nlen - 1 } else { nlen }
+    if hlen < 4 || hlen > 15 {
         return false
     }
+    let norm: view str = norm_buf[0..hlen]
     norm == "click here"
         || norm == "read more"
         || norm == "learn more"
@@ -1544,6 +2268,7 @@ priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
     let internal_count: u64 = 0
     let outbound_count: u64 = 0
     let generic_anchors: Vec<str> = []
+    let anchor_norm_buf = ""
 
     for link in doc.links {
         if is_non_navigational_href(link.href) {
@@ -1555,7 +2280,7 @@ priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
             internal_count += 1
         }
         if generic_anchors.len() < 5 && !link.text.is_empty() && link.text.len() <= 32 {
-            if is_generic_anchor(link.text) {
+            if is_generic_anchor(link.text, mut anchor_norm_buf) {
                 generic_anchors.push("'${link.text}'")
             }
         }
@@ -2352,7 +3077,7 @@ priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
 // Public Page SEO Entrypoint
 // ============================================================================
 
-pub fn run_seo_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
+pub fn run_seo_checks_with_word_count(doc: HtmlDocument, opts: AuditOptions, word_count: u64) -> Vec<CheckResult> {
     let out: Vec<CheckResult> = Vec.with_capacity(28)
     let raw_keyphrases = collect_keyphrases(opts)
     let raw_synonyms = collect_synonyms(opts)
@@ -2363,18 +3088,36 @@ pub fn run_seo_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult>
     } else {
         ""
     }
+    let matcher = if !keyphrases.is_empty() {
+        build_term_stem_matcher(keyphrases, synonyms)
+    } else {
+        TermStemMatcher {
+            target_stems: [],
+            term_masks: [],
+            min_len: 0,
+            max_len: 0,
+            first_lo: 0,
+            first_hi: 0,
+            has_non_ascii: false,
+            valid: false,
+        }
+    }
 
     check_title(doc, title_norm, keyphrases, synonyms, mut out)
     check_meta_description(doc, keyphrases, synonyms, mut out)
     check_url_slug(opts, keyphrases, synonyms, mut out)
-    check_headings(doc, keyphrases, synonyms, mut out)
-    check_content_and_keyphrases(doc, title_norm, keyphrases, synonyms, mut out)
-    check_images(doc, keyphrases, synonyms, mut out)
+    check_headings(doc, keyphrases, synonyms, matcher, mut out)
+    check_content_and_keyphrases(doc, word_count, title_norm, keyphrases, synonyms, mut out)
+    check_images(doc, keyphrases, synonyms, matcher, mut out)
     check_links(doc, mut out)
     check_technical_and_social(doc, mut out)
     check_json_ld(doc, mut out)
 
     out
+}
+
+pub fn run_seo_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult> {
+    run_seo_checks_with_word_count(doc, opts, count_words(doc.body_text))
 }
 
 // ============================================================================
@@ -2603,25 +3346,156 @@ priv fn is_entry_page(norm_path: str) -> bool {
     norm_path == "/" || norm_path == "/index.html" || norm_path == "/index.htm" || norm_path.ends_with("/index.html")
 }
 
-priv fn is_stopword(w: str) -> bool {
-    // English stopwords
-    if w == "the" || w == "and" || w == "for" || w == "that" || w == "with" || w == "this" || w == "from"
-        || w == "your" || w == "have" || w == "will" || w == "are" || w == "was" || w == "were" || w == "been"
-        || w == "they" || w == "them" || w == "their" || w == "what" || w == "when" || w == "where" || w == "which"
-        || w == "about" || w == "into" || w == "more" || w == "also" || w == "than" || w == "then" || w == "there"
-        || w == "these" || w == "those" || w == "some" || w == "such" || w == "only" || w == "over" || w == "very"
-        || w == "just" || w == "should" || w == "could" || w == "would" || w == "other" || w == "each" || w == "most"
-        || w == "page" || w == "site" || w == "here" || w == "using" || w == "make" || w == "like"
-    {
-        return true
+priv fn is_stopword_view(w: view str) -> bool {
+    let b: [u8] = w
+    let n = b.len()
+    if n < 3 || n > 8 {
+        return false
     }
-    // Spanish stopwords
-    w == "para" || w == "como" || w == "pero" || w == "este" || w == "esta" || w == "estos" || w == "estas"
-        || w == "todo" || w == "toda" || w == "todos" || w == "todas" || w == "sobre" || w == "entre" || w == "desde"
-        || w == "hasta" || w == "donde" || w == "cuando" || w == "porque" || w == "puede" || w == "pueden"
-        || w == "tiene" || w == "tienen" || w == "hacer" || w == "solo" || w == "cada" || w == "tambien"
-        || w == "aqui" || w == "mas" || w == "unos" || w == "unas" || w == "otro" || w == "otra" || w == "otros"
-        || w == "otras" || w == "nuestro" || w == "nuestra" || w == "ellos" || w == "ellas" || w == "nosotros"
+    let c0 = b[0]
+    if n == 3 {
+        if c0 == 97 {
+            return w == "and" || w == "are"
+        }
+        if c0 == 102 {
+            return w == "for"
+        }
+        if c0 == 109 {
+            return w == "mas"
+        }
+        if c0 == 116 {
+            return w == "the"
+        }
+        if c0 == 119 {
+            return w == "was"
+        }
+        return false
+    }
+    if n == 4 {
+        if c0 == 116 {
+            return w == "that" || w == "this" || w == "they" || w == "them"
+                || w == "than" || w == "then" || w == "todo" || w == "toda"
+        }
+        if c0 == 119 {
+            return w == "with" || w == "will" || w == "were" || w == "what" || w == "when"
+        }
+        if c0 == 111 {
+            return w == "only" || w == "over" || w == "otro" || w == "otra"
+        }
+        if c0 == 115 {
+            return w == "some" || w == "such" || w == "site" || w == "solo"
+        }
+        if c0 == 101 {
+            return w == "each" || w == "este" || w == "esta"
+        }
+        if c0 == 109 {
+            return w == "more" || w == "most" || w == "make"
+        }
+        if c0 == 112 {
+            return w == "page" || w == "para" || w == "pero"
+        }
+        if c0 == 97 {
+            return w == "also" || w == "aqui"
+        }
+        if c0 == 99 {
+            return w == "como" || w == "cada"
+        }
+        if c0 == 104 {
+            return w == "have" || w == "here"
+        }
+        if c0 == 117 {
+            return w == "unos" || w == "unas"
+        }
+        if c0 == 98 {
+            return w == "been"
+        }
+        if c0 == 102 {
+            return w == "from"
+        }
+        if c0 == 105 {
+            return w == "into"
+        }
+        if c0 == 106 {
+            return w == "just"
+        }
+        if c0 == 108 {
+            return w == "like"
+        }
+        if c0 == 118 {
+            return w == "very"
+        }
+        if c0 == 121 {
+            return w == "your"
+        }
+        return false
+    }
+    if n == 5 {
+        if c0 == 116 {
+            return w == "their" || w == "there" || w == "these" || w == "those"
+                || w == "todos" || w == "todas" || w == "tiene"
+        }
+        if c0 == 101 {
+            return w == "estos" || w == "estas" || w == "entre" || w == "ellos" || w == "ellas"
+        }
+        if c0 == 111 {
+            return w == "other" || w == "otros" || w == "otras"
+        }
+        if c0 == 119 {
+            return w == "where" || w == "which" || w == "would"
+        }
+        if c0 == 100 {
+            return w == "desde" || w == "donde"
+        }
+        if c0 == 104 {
+            return w == "hasta" || w == "hacer"
+        }
+        if c0 == 97 {
+            return w == "about"
+        }
+        if c0 == 99 {
+            return w == "could"
+        }
+        if c0 == 112 {
+            return w == "puede"
+        }
+        if c0 == 115 {
+            return w == "sobre"
+        }
+        if c0 == 117 {
+            return w == "using"
+        }
+        return false
+    }
+    if n == 6 {
+        if c0 == 112 {
+            return w == "porque" || w == "pueden"
+        }
+        if c0 == 99 {
+            return w == "cuando"
+        }
+        if c0 == 115 {
+            return w == "should"
+        }
+        if c0 == 116 {
+            return w == "tienen"
+        }
+        return false
+    }
+    if n == 7 {
+        if c0 == 110 {
+            return w == "nuestro" || w == "nuestra"
+        }
+        if c0 == 116 {
+            return w == "tambien"
+        }
+        return false
+    }
+    // n == 8
+    c0 == 110 && w == "nosotros"
+}
+
+priv fn is_stopword(w: str) -> bool {
+    is_stopword_view(w)
 }
 
 priv struct TermCount {
@@ -2636,47 +3510,166 @@ priv struct LinkSuggestionCandidate {
     summary: str,
 }
 
-priv fn is_prominent_noise(w: str) -> bool {
-    if w == "http"
-        || w == "https"
-        || w == "www"
-        || w == "localhost"
-        || w == "com"
-        || w == "org"
-        || w == "net"
-        || w == "html"
-        || w == "htm"
-    {
+priv fn is_prominent_noise_view(w: view str) -> bool {
+    let b: [u8] = w
+    let n = b.len()
+    if n == 0 {
         return true
     }
-    let n = w.len()
-    for i in 0..n {
-        let b = w.byte(i)
-        if b < 48 || b > 57 {
-            return false
+    let c0 = b[0]
+    if c0 >= 48 && c0 <= 57 {
+        for i in 1..n {
+            if b[i] < 48 || b[i] > 57 {
+                return false
+            }
         }
+        return true
     }
-    true
+    if n == 3 {
+        return (c0 == 119 && w == "www")
+            || (c0 == 99 && w == "com")
+            || (c0 == 111 && w == "org")
+            || (c0 == 110 && w == "net")
+            || (c0 == 104 && w == "htm")
+    }
+    if n == 4 {
+        return c0 == 104 && (w == "http" || w == "html")
+    }
+    if n == 5 {
+        return c0 == 104 && w == "https"
+    }
+    if n == 9 {
+        return c0 == 108 && w == "localhost"
+    }
+    false
 }
 
-priv fn extract_prominent_terms(title: str, body_text: str) -> Vec<str> {
-    let counts: Map<str, u64> = Map.new()
-    let title_norm = normalize_for_match(title)
-    let body_norm = normalize_for_match(body_text)
-    count_prominent_words(title_norm, mut counts)
-    count_prominent_words(body_norm, mut counts)
-    let pairs: Vec<TermCount> = Vec.with_capacity(counts.len())
-    for k in counts.keys_view() {
-        let c = counts.lookup(k) ?? 0
+priv fn is_prominent_noise(w: str) -> bool {
+    is_prominent_noise_view(w)
+}
+
+priv fn flush_prominent_word_view(w: view str, mut stem_buf: str, mut counts: Map<str, u64>) {
+    if w.len() >= 4 && !is_stopword_view(w) && !is_prominent_noise_view(w) {
+        let sk = stem_into_len_view(w, mut stem_buf)
+        let stemmed: view str = if sk < 0 { stem_buf } else { w[0..sk.to_u64()] }
+        if stemmed.len() >= 4 && !is_stopword_view(stemmed) && !is_prominent_noise_view(stemmed) {
+            let idx = counts.ensure_str(stemmed, 0)
+            counts.with_value_mut(idx, { v => v += 1 })
+        }
+    }
+}
+
+priv fn count_prominent_words_raw(
+    raw: str,
+    mut word_buf: str,
+    mut stem_buf: str,
+    mut counts: Map<str, u64>,
+) {
+    let b: [u8] = raw
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        // Fast scan over ASCII word tokens; fall back to word_buf only when uppercase or non-ASCII
+        let start = i
+        let has_upper = false
+        let has_non_ascii = false
+        while i < n {
+            let c = b[i]
+            if c >= 97 && c <= 122 {
+                i += 1
+            } else if c >= 65 && c <= 90 {
+                has_upper = true
+                i += 1
+            } else if c >= 48 && c <= 57 {
+                i += 1
+            } else if c >= 128 {
+                has_non_ascii = true
+                break
+            } else {
+                break
+            }
+        }
+        if !has_non_ascii {
+            let wlen = i - start
+            if wlen >= 4 {
+                if !has_upper {
+                    flush_prominent_word_view(raw[start..i], mut stem_buf, mut counts)
+                } else {
+                    std.text.clear(mut word_buf)
+                    for k in start..i {
+                        let c = b[k]
+                        std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+                    }
+                    flush_prominent_word_view(word_buf, mut stem_buf, mut counts)
+                }
+            }
+            if i < n {
+                i += 1
+            }
+        } else {
+            // Word contains non-ASCII: copy prefix [start..i] into word_buf and decode through separator
+            std.text.clear(mut word_buf)
+            for k in start..i {
+                let c = b[k]
+                std.text.push_byte(mut word_buf, if c >= 65 && c <= 90 { c + 32 } else { c })
+            }
+            while i < n {
+                let c = b[i]
+                if c < 128 {
+                    if c >= 97 && c <= 122 {
+                        std.text.push_byte(mut word_buf, c)
+                        i += 1
+                    } else if c >= 65 && c <= 90 {
+                        std.text.push_byte(mut word_buf, c + 32)
+                        i += 1
+                    } else if c >= 48 && c <= 57 {
+                        std.text.push_byte(mut word_buf, c)
+                        i += 1
+                    } else {
+                        i += 1
+                        break
+                    }
+                } else {
+                    let dec = std.text.decode_char(raw, i)
+                    let fc = fold_codepoint_to_ascii_lower(dec.c)
+                    i += if dec.len > 0 { dec.len } else { 1 }
+                    let is_word = (fc >= 97 && fc <= 122) || (fc >= 48 && fc <= 57) || fc >= 128
+                    if is_word {
+                        if fc < 128 {
+                            std.text.push_byte(mut word_buf, fc.to_u8())
+                        } else {
+                            std.text.push_scalar(mut word_buf, fc)
+                        }
+                    } else {
+                        break
+                    }
+                }
+            }
+            flush_prominent_word_view(word_buf, mut stem_buf, mut counts)
+        }
+    }
+}
+
+pub fn extract_prominent_terms(title: str, body_text: str) -> Vec<str> {
+    let counts: Map<str, u64> = Map.with_capacity(256)
+    let word_buf = ""
+    let stem_buf = ""
+    count_prominent_words_raw(title, mut word_buf, mut stem_buf, mut counts)
+    count_prominent_words_raw(body_text, mut word_buf, mut stem_buf, mut counts)
+    let keys = counts.keys_view()
+    let vals = counts.values_view()
+    let klen = keys.len()
+    let pairs: Vec<TermCount> = Vec.with_capacity(klen)
+    for i in 0..klen {
+        let c = vals[i]
         if c >= 2 {
-            pairs.push(TermCount { term: k.clone(), count: c })
+            pairs.push(TermCount { term: keys[i].clone(), count: c })
         }
     }
     // Fall back to single-occurrence terms if text is short
     if pairs.is_empty() {
-        for k in counts.keys_view() {
-            let c = counts.lookup(k) ?? 0
-            pairs.push(TermCount { term: k.clone(), count: c })
+        for i in 0..klen {
+            pairs.push(TermCount { term: keys[i].clone(), count: vals[i] })
         }
     }
     pairs.sort_by { a, b =>
@@ -2698,31 +3691,6 @@ priv fn extract_prominent_terms(title: str, body_text: str) -> Vec<str> {
         top.push(pairs[i].term.clone())
     }
     top
-}
-
-priv fn count_prominent_words(norm: str, mut counts: Map<str, u64>) {
-    let b: [u8] = norm
-    let n = b.len()
-    let i: u64 = 0
-    while i < n {
-        while i < n && b[i] == 32 {
-            i += 1
-        }
-        let start = i
-        while i < n && b[i] != 32 {
-            i += 1
-        }
-        if i - start >= 4 {
-            let w = norm[start..i].clone()
-            if !is_stopword(w) && !is_prominent_noise(w) {
-                let s = stem_token(w)
-                if s.len() >= 4 && !is_stopword(s) && !is_prominent_noise(s) {
-                    let prev = counts.lookup(s) ?? 0
-                    counts.insert(move s, prev + 1)
-                }
-            }
-        }
-    }
 }
 
 priv fn strip_brand_suffix(title: str) -> str {
@@ -2781,6 +3749,14 @@ priv fn extract_topic_tokens(title: str, h1: str) -> Vec<str> {
 }
 
 pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
+    run_site_seo_checks_precomputed(pages, [], [])
+}
+
+pub fn run_site_seo_checks_precomputed(
+    pages: Vec<SitePageSummary>,
+    precomputed_terms: Vec<Vec<str>>,
+    precomputed_resolved_links: Vec<Vec<str>>,
+) -> Vec<CheckResult> {
     let out: Vec<CheckResult> = []
     let pcount = pages.len()
     if pcount == 0 {
@@ -2881,21 +3857,39 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
         page_paths.push(move npath)
     }
 
+    let has_pre_links = precomputed_resolved_links.len() == pcount
     let linked_targets: Vec<Set<u64>> = Vec.with_capacity(pcount)
     for i in 0..pcount {
         let src_path = page_paths[i]
         let seen_targets: Set<u64> = Set.new()
-        for raw_link in pages[i].internal_links {
-            let target_path = resolve_site_path(src_path, raw_link)
-            if target_path.is_empty() || target_path == src_path {
-                continue
+        if has_pre_links {
+            for target_path in precomputed_resolved_links[i] {
+                if target_path.is_empty() || target_path == src_path {
+                    continue
+                }
+                if path_to_indices.get_view(target_path) is .Some(idxs) {
+                    for k in 0..idxs.len() {
+                        let j = idxs[k]
+                        if i != j && !seen_targets.contains(j) {
+                            seen_targets.insert(j)
+                            inbound_counts[j] = inbound_counts[j] + 1
+                        }
+                    }
+                }
             }
-            if path_to_indices.get_view(target_path) is .Some(idxs) {
-                for k in 0..idxs.len() {
-                    let j = idxs[k]
-                    if i != j && !seen_targets.contains(j) {
-                        seen_targets.insert(j)
-                        inbound_counts[j] = inbound_counts[j] + 1
+        } else {
+            for raw_link in pages[i].internal_links {
+                let target_path = resolve_site_path(src_path, raw_link)
+                if target_path.is_empty() || target_path == src_path {
+                    continue
+                }
+                if path_to_indices.get_view(target_path) is .Some(idxs) {
+                    for k in 0..idxs.len() {
+                        let j = idxs[k]
+                        if i != j && !seen_targets.contains(j) {
+                            seen_targets.insert(j)
+                            inbound_counts[j] = inbound_counts[j] + 1
+                        }
                     }
                 }
             }
@@ -2934,10 +3928,17 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
 
     // 4. Internal link suggestions between unlinked pages sharing >= 2 prominent stemmed terms
     if pcount > 1 {
-        let page_terms: Vec<Vec<str>> = Vec.with_capacity(pcount)
-        for p in pages {
-            page_terms.push(extract_prominent_terms(p.title, p.body_text))
+        let has_pre_terms = precomputed_terms.len() == pcount
+        let computed_terms: Vec<Vec<str>> = if has_pre_terms {
+            []
+        } else {
+            let v: Vec<Vec<str>> = Vec.with_capacity(pcount)
+            for p in pages {
+                v.push(extract_prominent_terms(p.title, p.body_text))
+            }
+            v
         }
+        let page_terms = if has_pre_terms { precomputed_terms } else { computed_terms }
 
         let candidates: Vec<LinkSuggestionCandidate> = []
         for i in 0..pcount {
