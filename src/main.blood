@@ -647,7 +647,7 @@ priv fn extract_first_h1(doc: HtmlDocument) -> str {
 priv fn extract_internal_links(doc: HtmlDocument) -> Vec<str> {
     let out: Vec<str> = []
     for link in doc.links {
-        if !link.is_external && !link.href.is_empty() {
+        if !link.is_external && !is_non_navigational_href(link.href) {
             out.push(link.href.clone())
         }
     }

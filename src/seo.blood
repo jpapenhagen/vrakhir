@@ -1196,6 +1196,18 @@ priv fn is_generic_anchor(text: str) -> bool {
         || norm == "aqui"
 }
 
+pub fn is_non_navigational_href(href: str) -> bool {
+    let trimmed = href.trim()
+    if trimmed.is_empty() || trimmed.starts_with("#") {
+        return true
+    }
+    let low = to_ascii_lower(trimmed)
+    low.starts_with("javascript:")
+        || low.starts_with("mailto:")
+        || low.starts_with("tel:")
+        || low.starts_with("data:")
+}
+
 priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
     let internal_count: u64 = 0
     let outbound_count: u64 = 0
@@ -1203,7 +1215,7 @@ priv fn check_links(doc: HtmlDocument, mut out: Vec<CheckResult>) {
 
     for link in doc.links {
         let href = link.href.trim()
-        if href.is_empty() || href.starts_with("#") || to_ascii_lower(href).starts_with("javascript:") {
+        if is_non_navigational_href(href) {
             continue
         }
         if link.is_external {
@@ -2031,24 +2043,69 @@ pub fn run_seo_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<CheckResult>
 // Cross-Page Site SEO Checks
 // ============================================================================
 
-priv fn normalize_site_path(url: str) -> str {
+priv fn collapse_dot_segments(raw_path: str) -> str {
+    let segs: Vec<str> = []
+    for part in raw_path.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            if !segs.is_empty() {
+                let _ = segs.pop() catch { NotFound => "" }
+            }
+            continue
+        }
+        segs.push(part.clone())
+    }
+    if segs.is_empty() {
+        "/"
+    } else {
+        "/${std.text.join(segs, "/")}"
+    }
+}
+
+pub fn normalize_site_path(url: str) -> str {
     let p = extract_url_path(url)
     let low = to_ascii_lower(p.trim())
     if low.is_empty() {
         return "/"
     }
-    let s = if low.starts_with("./") {
-        low[1..low.len()].clone()
-    } else if !low.starts_with("/") {
-        "/$low"
+    collapse_dot_segments(low)
+}
+
+pub fn resolve_site_path(src_path: str, raw_href: str) -> str {
+    let trimmed = raw_href.trim()
+    if is_non_navigational_href(trimmed) {
+        return ""
+    }
+    let low = to_ascii_lower(trimmed)
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("//") {
+        return normalize_site_path(trimmed)
+    }
+    let q = low.find("?") catch { NotFound => low.len() }
+    let no_q = low[0..q].clone()
+    let h = no_q.find("#") catch { NotFound => no_q.len() }
+    let clean = no_q[0..h].trim()
+    if clean.is_empty() {
+        return ""
+    }
+    if clean.starts_with("/") {
+        return collapse_dot_segments(clean)
+    }
+    // Resolve relative href against source page's directory
+    let norm_src = collapse_dot_segments(to_ascii_lower(src_path.trim()))
+    let last_slash: u64 = 0
+    for i in 0..norm_src.len() {
+        if norm_src.byte(i) == 47 {
+            last_slash = i
+        }
+    }
+    let dir = if last_slash == 0 {
+        "/"
     } else {
-        low
+        norm_src[0..(last_slash + 1)].clone()
     }
-    let end = s.len()
-    while end > 1 && s.byte(end - 1) == 47 {
-        end -= 1
-    }
-    s[0..end].clone()
+    collapse_dot_segments("$dir$clean")
 }
 
 priv fn is_entry_page(norm_path: str) -> bool {
@@ -2290,8 +2347,8 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
         let src_path = page_paths[i].clone()
         let seen_targets: Set<u64> = Set.new()
         for raw_link in pages[i].internal_links {
-            let target_path = normalize_site_path(raw_link)
-            if target_path == src_path {
+            let target_path = resolve_site_path(src_path, raw_link)
+            if target_path.is_empty() || target_path == src_path {
                 continue
             }
             for j in 0..pages.len() {
@@ -2353,7 +2410,7 @@ pub fn run_site_seo_checks(pages: Vec<SitePageSummary>) -> Vec<CheckResult> {
                 }
                 let target_path = page_paths[j].clone()
                 let already_linked = for raw_link in pages[i].internal_links {
-                    if normalize_site_path(raw_link) == target_path {
+                    if resolve_site_path(page_paths[i], raw_link) == target_path {
                         break true
                     }
                 } else {

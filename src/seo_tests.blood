@@ -930,3 +930,24 @@ test "site-keyword-cannibalization flags near-duplicate competing page titles an
     assert c.detail.contains("mortgage-rates-2026")
     assert !c.detail.contains("rental-checklist")
 }
+
+test "resolve_site_path resolves relative links and ignores non-navigational hrefs" {
+    assert resolve_site_path("/blog/post.html", "sibling.html") == "/blog/sibling.html"
+    assert resolve_site_path("/blog/post.html", "./next.html?ref=1#top") == "/blog/next.html"
+    assert resolve_site_path("/blog/post.html", "../about/") == "/about"
+    assert resolve_site_path("/blog/post.html", "#faq") == ""
+    assert resolve_site_path("/blog/post.html", "mailto:team@example.com") == ""
+    assert resolve_site_path("/blog/post.html", "tel:+15551234") == ""
+    assert resolve_site_path("/blog/post.html", "javascript:void(0)") == ""
+    assert resolve_site_path("/blog/post.html", "data:text/plain,hi") == ""
+
+    // Non-navigational links should not satisfy seo-internal-links
+    let html = "<html lang=\"en\"><head><title>Non-navigational Links Test Page</title></head><body><h1>Contact</h1><p><a href=\"#top\">Top</a> <a href=\"mailto:info@example.com\">Email</a> <a href=\"tel:12345\">Call</a></p></body></html>"
+    let doc = parse_document(html, "https://example.com/contact")
+    let checks = run_seo_checks(doc, default_audit_options())
+    let .Some(c) = seo_find_check(checks, "seo-internal-links") else {
+        assert false
+        return
+    }
+    assert c.severity == "warning"
+}
