@@ -431,3 +431,29 @@ test "cli_prefix_page_checks_does_not_duplicate_url_in_title" {
     assert(out[0].title == "Title is too long")
     assert(!out[0].title.contains("https://example.com/about"))
 }
+
+test "cli_format_sorts_errors_before_warnings_in_compact_and_markdown" {
+    let checks: Vec<CheckResult> = [
+        make_check("c-warn", Category.Technical, Severity.Warning, "Warn title", "warn detail", "fix warn"),
+        make_check("c-good", Category.Technical, Severity.Good, "Good title", "good detail", ""),
+        make_check("c-err", Category.Technical, Severity.Error, "Error title", "err detail", "fix err"),
+    ]
+    let report = AuditReport {
+        target: "https://example.com/",
+        lang: "en",
+        word_count: 100,
+        score: score_checks(checks),
+        checks: checks,
+    }
+    let compact = format_report(report, "compact", true)
+    let err_pos = compact.find("[ERROR] c-err")?
+    let warn_pos = compact.find("[WARN] c-warn")?
+    let good_pos = compact.find("[GOOD] c-good")?
+    assert(err_pos < warn_pos)
+    assert(warn_pos < good_pos)
+
+    let md = format_report(report, "markdown", false)
+    let md_err = md.find("| ERROR | `c-err`")?
+    let md_warn = md.find("| WARN | `c-warn`")?
+    assert(md_err < md_warn)
+}

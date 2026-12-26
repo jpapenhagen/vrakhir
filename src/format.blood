@@ -94,6 +94,26 @@ priv fn push_markdown_diff(mut out: str, d: RunDiff) {
     out.push("\n")
 }
 
+priv fn order_checks_by_severity(checks: Vec<CheckResult>) -> Vec<CheckResult> {
+    let ordered: Vec<CheckResult> = []
+    for c in checks {
+        if c.severity == "error" {
+            ordered.push(c.clone())
+        }
+    }
+    for c in checks {
+        if c.severity == "warning" {
+            ordered.push(c.clone())
+        }
+    }
+    for c in checks {
+        if c.severity != "error" && c.severity != "warning" {
+            ordered.push(c.clone())
+        }
+    }
+    ordered
+}
+
 pub fn format_report_compact(report: AuditReport, verbose: bool) -> str {
     format_report_compact_with_diff(report, verbose, 0, .None)
 }
@@ -121,10 +141,11 @@ pub fn format_report_compact_with_diff(
         push_compact_diff(mut out, d)
     }
 
+    let ordered = order_checks_by_severity(report.checks)
     let shown: u64 = 0
-    let n = report.checks.len()
+    let n = ordered.len()
     for i in 0..n {
-        let c = report.checks[i]
+        let c = ordered[i]
         let is_good = c.severity == "good"
         if is_good && !verbose {
             continue
@@ -215,10 +236,11 @@ pub fn format_report_markdown_with_diff(
         push_markdown_diff(mut out, d)
     }
 
+    let ordered = order_checks_by_severity(report.checks)
     let has_issues = false
-    let n = report.checks.len()
+    let n = ordered.len()
     for i in 0..n {
-        if report.checks[i].severity != "good" {
+        if ordered[i].severity != "good" {
             has_issues = true
             break
         }
@@ -229,7 +251,7 @@ pub fn format_report_markdown_with_diff(
         out.push("| Severity | Check | Category | Detail | Fix |\n")
         out.push("| --- | --- | --- | --- | --- |\n")
         for i in 0..n {
-            let c = report.checks[i]
+            let c = ordered[i]
             if c.severity == "good" {
                 continue
             }
