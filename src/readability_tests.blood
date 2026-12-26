@@ -246,3 +246,16 @@ test "Spanish passive voice does not flag reflexive pronominal verbs" {
     let passive_c = find_readability_check(checks, "readability-passive-voice")
     assert passive_c is .Some(c) && c.severity == "good"
 }
+
+test "readability-score uses prose sentences instead of UI card fragments when >= 3 prose sentences exist" {
+    let cards = ""
+    for _ in 0..25 {
+        cards.push("<p>2 bed · 1 bath</p><p>$950</p>")
+    }
+    let prose = "<p>The architectural documentation describes extraordinarily sophisticated institutional methodology across interconnected administrative frameworks. Furthermore, comprehensive multidisciplinary evaluation guarantees methodological transparency throughout regulatory compliance procedures. Consequently, organizational stakeholders establish standardized verification protocols across operational departments.</p>"
+    let html = "<html lang=\"en\"><body><h1>Mixed Page</h1>$cards$prose</body></html>"
+    let doc = parse_document(html, "https://example.com/mixed")
+    let checks = run_readability_checks(doc, default_audit_options())
+    let score_c = find_readability_check(checks, "readability-score")
+    assert score_c is .Some(c) && c.detail.contains("3 sentences") && (c.severity == "error" || c.severity == "warning")
+}

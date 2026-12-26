@@ -888,6 +888,8 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
 
     let total_words: u64 = 0
     let total_syllables: u64 = 0
+    let prose_words: u64 = 0
+    let prose_syllables: u64 = 0
     let prose_sentences: u64 = 0
     let long_sentences: u64 = 0
     let transition_sentences: u64 = 0
@@ -906,14 +908,16 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
             if wc == 0 {
                 continue
             }
-            total_words += wc
+            let sent_syllables: u64 = 0
             for w in words {
                 if lang == "es" {
-                    total_syllables += count_syllables_es(w)
+                    sent_syllables += count_syllables_es(w)
                 } else {
-                    total_syllables += count_syllables_en(w)
+                    sent_syllables += count_syllables_en(w)
                 }
             }
+            total_words += wc
+            total_syllables += sent_syllables
             // Ignore ultra-short UI/card fragments (< 5 words) for prose-sentence metrics
             if wc < 5 {
                 prev_first_word = ""
@@ -921,6 +925,8 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 continue
             }
             prose_sentences += 1
+            prose_words += wc
+            prose_syllables += sent_syllables
             if wc > 20 {
                 long_sentences += 1
             }
@@ -961,9 +967,12 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
     }
 
     // 1. Readability score (Flesch Reading Ease for EN, Fernández Huerta for ES)
-    let wps = total_words.to_f64() / total_sentences.to_f64()
+    let score_words = if prose_sentences >= 3 { prose_words } else { total_words }
+    let score_syllables = if prose_sentences >= 3 { prose_syllables } else { total_syllables }
+    let score_sentences = if prose_sentences >= 3 { prose_sentences } else { total_sentences }
+    let wps = score_words.to_f64() / score_sentences.to_f64()
     if lang == "es" {
-        let syl_per_100 = (total_syllables.to_f64() * 100.0) / total_words.to_f64()
+        let syl_per_100 = (score_syllables.to_f64() * 100.0) / score_words.to_f64()
         let fh = 206.84 - (0.60 * syl_per_100) - (1.02 * wps)
         let fh_str = format_score_int(fh)
         if fh >= 60.0 {
@@ -972,7 +981,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Good,
                 "Good Spanish readability (Fernández Huerta)",
-                "Fernández Huerta score is $fh_str/100 ($total_words words, $total_sentences sentences).",
+                "Fernández Huerta score is $fh_str/100 ($score_words words, $score_sentences sentences).",
                 "",
             ))
         } else if fh >= 40.0 {
@@ -981,7 +990,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Warning,
                 "Fairly difficult Spanish readability (Fernández Huerta)",
-                "Fernández Huerta score is $fh_str/100 ($total_words words, $total_sentences sentences).",
+                "Fernández Huerta score is $fh_str/100 ($score_words words, $score_sentences sentences).",
                 "Use shorter sentences and simpler everyday Spanish vocabulary to reach 60+.",
             ))
         } else {
@@ -990,12 +999,12 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Error,
                 "Difficult Spanish readability (Fernández Huerta)",
-                "Fernández Huerta score is $fh_str/100 ($total_words words, $total_sentences sentences).",
+                "Fernández Huerta score is $fh_str/100 ($score_words words, $score_sentences sentences).",
                 "Break up long sentences and replace dense polysyllabic jargon to reach 60+.",
             ))
         }
     } else {
-        let spw = total_syllables.to_f64() / total_words.to_f64()
+        let spw = score_syllables.to_f64() / score_words.to_f64()
         let fre = 206.835 - (1.015 * wps) - (84.6 * spw)
         let fre_str = format_score_int(fre)
         if fre >= 60.0 {
@@ -1004,7 +1013,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Good,
                 "Good English readability (Flesch Reading Ease)",
-                "Flesch Reading Ease score is $fre_str/100 ($total_words words, $total_sentences sentences).",
+                "Flesch Reading Ease score is $fre_str/100 ($score_words words, $score_sentences sentences).",
                 "",
             ))
         } else if fre >= 40.0 {
@@ -1013,7 +1022,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Warning,
                 "Fairly difficult English readability (Flesch Reading Ease)",
-                "Flesch Reading Ease score is $fre_str/100 ($total_words words, $total_sentences sentences).",
+                "Flesch Reading Ease score is $fre_str/100 ($score_words words, $score_sentences sentences).",
                 "Shorten sentences and choose simpler words to bring the Flesch score to 60+.",
             ))
         } else {
@@ -1022,7 +1031,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
                 Category.Readability,
                 Severity.Error,
                 "Difficult English readability (Flesch Reading Ease)",
-                "Flesch Reading Ease score is $fre_str/100 ($total_words words, $total_sentences sentences).",
+                "Flesch Reading Ease score is $fre_str/100 ($score_words words, $score_sentences sentences).",
                 "Simplify complex phrasing and split long sentences to bring the Flesch score to 60+.",
             ))
         }
