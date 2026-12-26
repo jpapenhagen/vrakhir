@@ -528,3 +528,53 @@ test "seo-url-keyphrase matches across full URL path ignoring stopwords" {
     }
     assert miss_c.severity == "warning"
 }
+
+test "natural content-word keyphrase matching works across title, meta, headings, intro, density, and alt" {
+    let filler = seo_repeat_sentence(
+        "The bright corner living room overlooks the park and includes modern kitchen appliances, hardwood floors, and a quiet private balcony.",
+        20,
+    )
+    let html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Apartment for Sale · 1 Bed · Downtown Miami</title>
+    <meta name="description" content="Explore this bright 1 bedroom apartment for sale located in downtown Miami with private balcony, modern kitchen, and easy transit access.">
+    <link rel="canonical" href="https://example.com/listings/miami/apartment-for-sale/abc123">
+</head>
+<body>
+    <h1>Sunny Apartment for Sale · 1 Bed · Miami</h1>
+    <p>This newly renovated apartment is available for sale right in the heart of Miami with floor-to-ceiling windows.</p>
+    <h2>Why choose this apartment for sale near central Miami</h2>
+    <p>${filler}</p>
+    <p>Contact the listing team to schedule a tour of this apartment offered for sale in Miami today.</p>
+    <img src="/unit.jpg" alt="Living room of the 1 bed apartment for sale in downtown Miami">
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/listings/miami/apartment-for-sale/abc123")
+    let opts = AuditOptions {
+        url: "https://example.com/listings/miami/apartment-for-sale/abc123",
+        keyphrases: ["apartment for sale in miami"],
+        synonyms: [],
+        lang: "en",
+    }
+    let checks = run_seo_checks(doc, opts)
+
+    let ids: Vec<str> = [
+        "seo-title-keyphrase",
+        "seo-meta-description-keyphrase",
+        "seo-h1-keyphrase",
+        "seo-subheading-keyphrase",
+        "seo-keyphrase-intro",
+        "seo-keyphrase-density",
+        "seo-image-alt-keyphrase",
+    ]
+    for id in ids {
+        let .Some(c) = seo_find_check(checks, id) else {
+            assert false
+            return
+        }
+        assert c.severity == "good"
+    }
+}

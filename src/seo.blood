@@ -198,17 +198,90 @@ priv fn text_contains_all_content_words(text_norm: str, phrase: str) -> bool {
     true
 }
 
+priv fn earliest_content_word_pos(text_norm: str, phrase: str) -> u64 {
+    let content_words = extract_content_words(phrase)
+    let best = text_norm.len()
+    for w in content_words {
+        let p = text_norm.find(w) catch { NotFound { .. } => text_norm.len() }
+        if p < best {
+            best = p
+        }
+    }
+    best
+}
+
+priv fn split_non_empty_words(norm: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if norm.is_empty() {
+        return out
+    }
+    for w in norm.split(" ") {
+        if !w.is_empty() {
+            out.push(w.clone())
+        }
+    }
+    out
+}
+
+priv fn count_windowed_content_occurrences(body_norm: str, phrase: str) -> u64 {
+    let cwords = extract_content_words(phrase)
+    if cwords.len() < 2 || body_norm.is_empty() {
+        return 0
+    }
+    let words = split_non_empty_words(body_norm)
+    let n = words.len()
+    if n < cwords.len() {
+        return 0
+    }
+    let min_win = cwords.len() * 3
+    let window_size: u64 = if min_win > 15 { min_win } else { 15 }
+    let hits: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if cwords.contains(words[i]) {
+            let limit = if i + window_size < n { i + window_size } else { n }
+            let found_words: Vec<str> = []
+            let max_idx = i
+            let j = i
+            while j < limit {
+                let w = words[j]
+                if cwords.contains(w) && !found_words.contains(w) {
+                    found_words.push(w.clone())
+                    max_idx = j
+                    if found_words.len() == cwords.len() {
+                        break
+                    }
+                }
+                j += 1
+            }
+            if found_words.len() == cwords.len() {
+                hits += 1
+                i = max_idx + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    hits
+}
+
 priv fn contains_phrase(text: str, phrase: str) -> bool {
     let h = normalize_for_match(text)
     let n = normalize_for_match(phrase)
-    count_phrase_occurrences(h, n) > 0
+    if n.is_empty() || h.is_empty() {
+        return false
+    }
+    count_phrase_occurrences(h, n) > 0 || text_contains_all_content_words(h, phrase)
 }
 
 priv fn contains_any_term(text: str, terms: Vec<str>) -> bool {
     let h = normalize_for_match(text)
+    if h.is_empty() {
+        return false
+    }
     for t in terms {
         let n = normalize_for_match(t)
-        if !n.is_empty() && count_phrase_occurrences(h, n) > 0 {
+        if !n.is_empty() && (count_phrase_occurrences(h, n) > 0 || text_contains_all_content_words(h, t)) {
             return true
         }
     }
@@ -437,6 +510,28 @@ priv fn check_title(doc: HtmlDocument, keyphrases: Vec<str>, synonyms: Vec<str>,
                     Severity.Warning,
                     "Primary keyphrase appears late in title",
                     "Primary keyphrase '$primary' is in <title> but past the first half.",
+                    "Move '$primary' closer to the start of the <title> tag for stronger relevance.",
+                ))
+            }
+        } else if text_contains_all_content_words(title_norm, primary) {
+            let half = title_norm.len() / 2
+            let first_pos = earliest_content_word_pos(title_norm, primary)
+            if first_pos <= half {
+                out.push(make_check(
+                    "seo-title-keyphrase",
+                    Category.Content,
+                    Severity.Good,
+                    "Primary keyphrase words near start of title",
+                    "All keyphrase words of '$primary' appear near the beginning of <title>.",
+                    "",
+                ))
+            } else {
+                out.push(make_check(
+                    "seo-title-keyphrase",
+                    Category.Content,
+                    Severity.Warning,
+                    "Primary keyphrase appears late in title",
+                    "Keyphrase words of '$primary' appear in <title> past the first half.",
                     "Move '$primary' closer to the start of the <title> tag for stronger relevance.",
                 ))
             }
@@ -842,11 +937,16 @@ priv fn check_content_and_keyphrases(doc: HtmlDocument, keyphrases: Vec<str>, sy
         for term in primary_terms {
             let tnorm = normalize_for_match(term)
             if !tnorm.is_empty() {
-                let hits = count_phrase_occurrences(body_norm, tnorm)
-                if hits > 0 {
-                    total_hits += hits
+                let exact_hits = count_phrase_occurrences(body_norm, tnorm)
+                let natural_hits = count_windowed_content_occurrences(body_norm, term)
+                if exact_hits >= natural_hits && exact_hits > 0 {
+                    total_hits += exact_hits
                     let twords = count_words(tnorm)
-                    matched_word_slots += hits * twords
+                    matched_word_slots += exact_hits * twords
+                } else if natural_hits > 0 {
+                    total_hits += natural_hits
+                    let cwords = extract_content_words(term)
+                    matched_word_slots += natural_hits * cwords.len()
                 }
             }
         }
