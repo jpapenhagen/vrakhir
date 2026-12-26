@@ -3456,6 +3456,8 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
 
 priv struct SchemaContentContext {
     has_body: bool,
+    h1_fallback: str,
+    nav_text: str,
     body_norm_ready: bool,
     body_norm: str,
     title_norm_ready: bool,
@@ -3466,6 +3468,8 @@ priv struct SchemaContentContext {
     headings_norm: str,
     links_norm_ready: bool,
     links_norm: str,
+    nav_norm_ready: bool,
+    nav_norm: str,
     stem_buf: str,
     checked_count: u64,
     mismatch_count: u64,
@@ -3478,9 +3482,11 @@ priv struct ParsedPrice {
     has_decimal: bool,
 }
 
-priv fn new_schema_content_context(doc: HtmlDocument) -> SchemaContentContext {
+priv fn new_schema_content_context(doc: HtmlDocument, h1_fallback: str, nav_text: str) -> SchemaContentContext {
     SchemaContentContext {
         has_body: !is_blank_str(doc.body_text),
+        h1_fallback: h1_fallback.clone(),
+        nav_text: nav_text.clone(),
         body_norm_ready: false,
         body_norm: "",
         title_norm_ready: false,
@@ -3491,6 +3497,8 @@ priv fn new_schema_content_context(doc: HtmlDocument) -> SchemaContentContext {
         headings_norm: "",
         links_norm_ready: false,
         links_norm: "",
+        nav_norm_ready: false,
+        nav_norm: "",
         stem_buf: "",
         checked_count: 0,
         mismatch_count: 0,
@@ -3523,6 +3531,9 @@ priv fn ensure_schema_h1_norm(doc: HtmlDocument, mut ctx: SchemaContentContext) 
                 }
                 buf.push(h.text)
             }
+        }
+        if buf.is_empty() && !ctx.h1_fallback.is_empty() {
+            buf.push(ctx.h1_fallback)
         }
         ctx.h1_norm = if buf.is_empty() { "" } else { normalize_for_match(buf) }
         ctx.h1_norm_ready = true
@@ -3558,6 +3569,13 @@ priv fn ensure_schema_links_norm(doc: HtmlDocument, mut ctx: SchemaContentContex
         }
         ctx.links_norm = if buf.is_empty() { "" } else { normalize_for_match(buf) }
         ctx.links_norm_ready = true
+    }
+}
+
+priv fn ensure_schema_nav_norm(mut ctx: SchemaContentContext) {
+    if !ctx.nav_norm_ready {
+        ctx.nav_norm = if ctx.nav_text.is_empty() { "" } else { normalize_for_match(ctx.nav_text) }
+        ctx.nav_norm_ready = true
     }
 }
 
@@ -4098,7 +4116,13 @@ priv fn check_entity_content_drift(
                                     if !bnorm.is_empty() {
                                         ctx.checked_count += 1
                                         let matched = false
-                                        if !doc.links.is_empty() {
+                                        if !ctx.nav_text.is_empty() {
+                                            ensure_schema_nav_norm(mut ctx)
+                                            if norm_matches_schema_text(ctx.nav_norm, bnorm, mut ctx.stem_buf) {
+                                                matched = true
+                                            }
+                                        }
+                                        if !matched && !doc.links.is_empty() {
                                             ensure_schema_links_norm(doc, mut ctx)
                                             if norm_matches_schema_text(ctx.links_norm, bnorm, mut ctx.stem_buf) {
                                                 matched = true
@@ -4190,6 +4214,15 @@ priv fn inspect_schema_object(
 }
 
 priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
+    check_json_ld_with_context(doc, "", "", mut out)
+}
+
+priv fn check_json_ld_with_context(
+    doc: HtmlDocument,
+    h1_fallback: str,
+    nav_text: str,
+    mut out: Vec<CheckResult>,
+) {
     if doc.json_ld_blocks.is_empty() {
         out.push(make_check(
             "seo-schema-present",
@@ -4205,7 +4238,7 @@ priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
     let valid_types: Vec<str> = []
     let parse_or_struct_errors: Vec<str> = []
     let missing_notes: Vec<str> = []
-    let content_ctx = new_schema_content_context(doc)
+    let content_ctx = new_schema_content_context(doc, h1_fallback, nav_text)
 
     let block_num: u64 = 0
     for raw in doc.json_ld_blocks {
@@ -4532,6 +4565,8 @@ pub fn run_seo_checks_fast(
     internal_link_count: u64,
     outbound_link_count: u64,
     generic_anchors: Vec<str>,
+    h1_text: str,
+    nav_text: str,
 ) -> Vec<CheckResult> {
     let _ = sub_count
     let out: Vec<CheckResult> = Vec.with_capacity(28)
@@ -4587,7 +4622,7 @@ pub fn run_seo_checks_fast(
         check_links(doc, mut out)
     }
     check_technical_and_social(doc, base_url, mut out)
-    check_json_ld(doc, mut out)
+    check_json_ld_with_context(doc, h1_text, nav_text, mut out)
 
     out
 }

@@ -940,3 +940,124 @@ test "cli_probe_ai_bots_flag_and_bot_probe_line_parser" {
     assert(parsed[1].bot == "ClaudeBot" && parsed[1].status_code == 200 && parsed[1].cf_mitigated.is_empty())
     assert(parsed[2].bot == "PerplexityBot" && parsed[2].status_code == 429 && parsed[2].cf_mitigated.is_empty())
 }
+
+test "cli_audit_html_document_schema_drift_without_keyphrase_and_nav_breadcrumbs" {
+    // Matching case: FAQPage, Product, Article, and <nav> BreadcrumbList with NO --keyphrase
+    let matching_html = """
+        <!DOCTYPE html><html lang="en"><head>
+        <title>Widget Pro Review and Pricing Guide</title>
+        <meta name="description" content="Complete review of Widget Pro with pricing and frequently asked questions.">
+        <script type="application/ld+json">{
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://example.com/"},
+                {"@type": "ListItem", "position": 2, "name": "Guides & Docs", "item": "https://example.com/guides/"},
+                {"@type": "ListItem", "position": 3, "name": "Part 0", "item": "https://example.com/guides/part-0"}
+              ]
+            },
+            {
+              "@type": "Article",
+              "headline": "Widget Pro Complete Field Guide",
+              "author": {"@type": "Person", "name": "Alex"},
+              "datePublished": "2026-01-10"
+            },
+            {
+              "@type": "Product",
+              "name": "Widget Pro",
+              "offers": {"@type": "Offer", "price": "1200", "priceCurrency": "USD"}
+            },
+            {
+              "@type": "FAQPage",
+              "mainEntity": [
+                {
+                  "@type": "Question",
+                  "name": "How does Widget Pro handle caching?",
+                  "acceptedAnswer": {"@type": "Answer", "text": "It uses an in-memory layer."}
+                }
+              ]
+            }
+          ]
+        }</script>
+        </head><body>
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> &gt; <a href="/guides/">Guides &amp; Docs</a> &gt; <span>Part 0</span></nav>
+        <main>
+        <h1>Widget Pro Complete Field Guide</h1>
+        <p>Widget Pro starts at $1,200 with full enterprise support and fast local indexing.</p>
+        <h2>How does Widget Pro handle caching?</h2>
+        <p>It uses an in-memory layer for sub-millisecond lookups across repeated requests.</p>
+        </main>
+        </body></html>
+        """
+    let rep_ok = audit_html_document("matching.html", matching_html, default_audit_options())
+    let found_ok = false
+    for c in rep_ok.checks {
+        if c.id == "seo-schema-content-mismatch" {
+            found_ok = true
+            assert(c.severity == "good")
+        }
+    }
+    assert(found_ok)
+
+    // Drifted case: mismatched Article headline, Product price, FAQ question, and missing Breadcrumb item
+    let drifted_html = """
+        <!DOCTYPE html><html lang="en"><head>
+        <title>Widget Pro Review</title>
+        <script type="application/ld+json">{
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "BreadcrumbList",
+              "itemListElement": [
+                {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://example.com/"},
+                {"@type": "ListItem", "position": 2, "name": "Nonexistent Category", "item": "https://example.com/missing/"}
+              ]
+            },
+            {
+              "@type": "Article",
+              "headline": "Completely Different Ghost Headline",
+              "author": {"@type": "Person", "name": "Alex"},
+              "datePublished": "2026-01-10"
+            },
+            {
+              "@type": "Product",
+              "name": "Widget Pro",
+              "offers": {"@type": "Offer", "price": "9999", "priceCurrency": "USD"}
+            },
+            {
+              "@type": "FAQPage",
+              "mainEntity": [
+                {
+                  "@type": "Question",
+                  "name": "Is quantum teleportation included?",
+                  "acceptedAnswer": {"@type": "Answer", "text": "No."}
+                }
+              ]
+            }
+          ]
+        }</script>
+        </head><body>
+        <nav aria-label="Breadcrumb"><a href="/">Home</a> &gt; <a href="/guides/">Guides</a></nav>
+        <main>
+        <h1>Widget Pro Review</h1>
+        <p>Widget Pro costs $49 per month and works out of the box.</p>
+        </main>
+        </body></html>
+        """
+    let rep_drift = audit_html_document("drifted.html", drifted_html, default_audit_options())
+    let found_drift = false
+    for c in rep_drift.checks {
+        if c.id == "seo-schema-content-mismatch" {
+            found_drift = true
+            assert(c.severity == "warning")
+            assert(c.detail.contains("Nonexistent Category"))
+            assert(c.detail.contains("Completely Different Ghost Headline"))
+            assert(c.detail.contains("9999"))
+            assert(c.detail.contains("quantum teleportation"))
+            assert(!c.detail.contains("'Home'"))
+        }
+    }
+    assert(found_drift)
+}

@@ -18,6 +18,7 @@ pub struct AuditParsedDoc {
     pub internal_link_count: u64,
     pub outbound_link_count: u64,
     pub generic_anchors: Vec<str>,
+    pub nav_text: str,
 }
 
 @derive(Copy, Eq)
@@ -479,7 +480,7 @@ priv fn is_non_prose_tag(kind: u8) -> bool {
 }
 
 @inline(never)
-priv fn pop_chrome_tag(mut stack: Vec<u8>, kind: u8) {
+priv fn pop_chrome_tag(mut stack: Vec<u8>, kind: u8, mut nav_depth: u64) {
     let idx = stack.len()
     let found = false
     while idx > 0 {
@@ -491,7 +492,10 @@ priv fn pop_chrome_tag(mut stack: Vec<u8>, kind: u8) {
     }
     if found {
         while stack.len() > idx {
-            let _ = stack.pop() catch { NotFound => break }
+            let popped = stack.pop() catch { NotFound => break }
+            if popped == TAG_NAV && nav_depth > 0 {
+                nav_depth -= 1
+            }
         }
     }
 }
@@ -2453,6 +2457,9 @@ priv fn parse_document_core(
     let link_rel = ""
     let link_is_external = false
     let chrome_stack: Vec<u8> = Vec.with_capacity(4)
+    let nav_depth: u64 = 0
+    let nav_buf = std.bytes.Bytes.new()
+    let nav_pending_space = false
     let structured_depth: u64 = 0
 
     let i: u64 = 0
@@ -2474,7 +2481,10 @@ priv fn parse_document_core(
                             continue
                         }
                         if is_non_prose_tag(k) {
-                            pop_chrome_tag(mut chrome_stack, k)
+                            pop_chrome_tag(mut chrome_stack, k, mut nav_depth)
+                        }
+                        if nav_depth > 0 && !nav_buf.is_empty() && (k == TAG_A || k == TAG_LI || is_block_tag(k)) {
+                            nav_pending_space = true
                         }
                         if (k == TAG_TABLE || k == TAG_DL) && structured_depth > 0 {
                             structured_depth -= 1
@@ -2710,7 +2720,16 @@ priv fn parse_document_core(
                         && chrome_stack[chrome_stack.len() - 1] == TAG_OPTION
                     if !dup_option {
                         chrome_stack.push(k)
+                        if k == TAG_NAV {
+                            nav_depth += 1
+                            if !nav_buf.is_empty() {
+                                nav_pending_space = true
+                            }
+                        }
                     }
+                }
+                if nav_depth > 0 && !nav_buf.is_empty() && (k == TAG_A || k == TAG_LI || is_block_tag(k)) {
+                    nav_pending_space = true
                 }
 
                 let in_chrome = !chrome_stack.is_empty()
@@ -2981,7 +3000,8 @@ priv fn parse_document_core(
             let want_body = !in_title && !in_head && !in_chrome
             let want_heading = !in_title && !in_head && active_heading_level > 0
             let want_link = !in_title && !in_head && in_link && !(audit_mode && link_text_over_32)
-            if !want_title && !want_body && !want_heading && !want_link {
+            let want_nav = !in_title && !in_head && build_body && nav_depth > 0 && nav_buf.len() < 4096
+            if !want_title && !want_body && !want_heading && !want_link && !want_nav {
                 i = find_lt_far(hb, i, n)
                 continue
             }
@@ -3048,6 +3068,13 @@ priv fn parse_document_core(
                     }
                     if want_link {
                         append_clean_to_link(hb, abs_s, abs_e, chunk_starts_ws, chunk_ends_ws, audit_mode, mut link_text_over_32, mut link_buf, mut link_pending_space, mut link_single_start, mut link_single_end)
+                    }
+                    if want_nav {
+                        if !nav_buf.is_empty() && (nav_pending_space || chunk_starts_ws) {
+                            nav_buf.push_byte(32)
+                        }
+                        nav_buf.push_bytes(hb[abs_s..abs_e])
+                        nav_pending_space = chunk_ends_ws
                     }
                 }
                 continue
@@ -3258,6 +3285,9 @@ priv fn parse_document_core(
                             link_buf.clear()
                         }
                     }
+                    if want_nav {
+                        push_collapsed_ws(mut nav_buf, chunk, mut nav_pending_space)
+                    }
                 }
             }
             continue
@@ -3269,7 +3299,8 @@ priv fn parse_document_core(
         let want_body = !in_title && !in_head && !in_chrome
         let want_heading = !in_title && !in_head && active_heading_level > 0
         let want_link = !in_title && !in_head && in_link && !(audit_mode && link_text_over_32)
-        if !want_title && !want_body && !want_heading && !want_link {
+        let want_nav = !in_title && !in_head && build_body && nav_depth > 0 && nav_buf.len() < 4096
+        if !want_title && !want_body && !want_heading && !want_link && !want_nav {
             continue
         }
         let raw: [u8] = hb[text_start..i]
@@ -3361,6 +3392,9 @@ priv fn parse_document_core(
                     link_text_over_32 = true
                     link_buf.clear()
                 }
+            }
+            if want_nav {
+                push_collapsed_ws(mut nav_buf, chunk, mut nav_pending_space)
             }
         }
     }
@@ -3462,6 +3496,11 @@ priv fn parse_document_core(
     } else {
         std.bytes.Bytes.into_str_lossy(move body_buf)
     }
+    let nav_text = if nav_buf.is_empty() {
+        ""
+    } else {
+        std.bytes.Bytes.into_str_lossy(move nav_buf)
+    }
 
     let doc = HtmlDocument {
         title: move title,
@@ -3507,6 +3546,7 @@ priv fn parse_document_core(
         internal_link_count: internal_link_count,
         outbound_link_count: outbound_link_count,
         generic_anchors: move generic_anchors,
+        nav_text: move nav_text,
     }
 }
 
