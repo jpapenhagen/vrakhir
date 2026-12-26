@@ -6,14 +6,14 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 
 ## What vrakhir checks
 
-- **Search and social previews:** Checks your `<title>` length and pixel width, meta description, canonical URL, `noindex` accidents, mobile `viewport`, `charset`, `hreflang`, and Open Graph / Twitter cards (flagging relative image URLs).
+- **Search and social previews:** Checks your `<title>` length and pixel width, meta description, canonical URL (including self-canonical mismatches via `seo-canonical-mismatch` and live canonical target redirects/404s via `seo-canonical-target`), `noindex` accidents, mobile `viewport`, `charset`, `hreflang`, and Open Graph / Twitter cards (flagging relative image URLs and broken live `og:image` targets via `seo-og-image-status`).
 - **Keywords without robotic stuffing:** Checks up to 5 target keyphrases plus synonyms across your title, URL path, headings, intro, body density, and image alt text. Understands natural phrasing and English/Spanish plurals so normal writing is not penalized.
-- **Structured data:** Validates JSON-LD (`@graph`, `Article`, `FAQPage`, `HowTo`, `BreadcrumbList`, `WebSite`, `Organization`, `Product`, `ItemList`, `RealEstateListing`), catching missing nested fields and relative URLs.
+- **Structured data:** Validates JSON-LD (`@graph`, `Article`, `FAQPage`, `HowTo`, `BreadcrumbList`, `WebSite`, `Organization`, `Product`, `ItemList`, `RealEstateListing`), catching missing nested fields, relative URLs, and schema-to-page content drift (`seo-schema-content-mismatch`).
 - **Readability for real prose (EN and ES):** Computes Flesch Reading Ease (English) and Fernandez Huerta (Spanish), sentence and paragraph length, subheading spacing, transition words, and passive voice. Automatically ignores navigation, footers, forms, tables, and clickable card grids so it only grades real writing.
-- **AI search readiness (AEO):** Checks direct-answer structure, `FAQPage`/`HowTo` schema, `robots.txt` rules for 10 major AI crawlers (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot, Applebot-Extended, Bytespider, Meta-ExternalAgent, Amazonbot), `llms.txt` structure and links, XML sitemaps (including `<sitemapindex>`), and Markdown twins (`Accept: text/markdown` or `<link rel="alternate" type="text/markdown">`).
+- **AI search readiness (AEO):** Checks direct-answer structure, `FAQPage`/`HowTo` schema, `robots.txt` rules for 10 major AI crawlers (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot, Applebot-Extended, Bytespider, Meta-ExternalAgent, Amazonbot), optional `--probe-ai-bots` live WAF/CDN block detection (`aeo-crawler-waf-block`), `llms.txt` structure and links, XML sitemaps (including `<sitemapindex>` and `site-sitemap-health` checks for non-200, redirected, `noindex`, or canonical-mismatched URLs), and Markdown twins (`Accept: text/markdown` or `<link rel="alternate" type="text/markdown">`).
 - **Fast whole-site audits:** Fetches live pages in parallel and flags duplicate titles, duplicate meta descriptions, keyword cannibalization, broken internal links, orphan pages, redirects/redirect chains, and high-signal internal link opportunities.
 - **Built for AI agent context windows:** Compact output sorts errors first, groups repeated per-page site issues with one `fix:` line, and supports `--errors-only`, `--top N`, `--no-link-check`, `--format json`, and `--format markdown`.
-- **Automatic SQLite history and diffs:** Saves every run to `vrakhir.db` next to the binary (override with `--db PATH` or `$VRAKHIR_DB`, or skip with `--no-save`). Attach a `--note` to any run and see score deltas, fixed checks, and regressions on the next run.
+- **Automatic SQLite history and diffs:** Saves every run to `vrakhir.db` next to the binary (override with `--db PATH` or `$VRAKHIR_DB`, or skip with `--no-save`). Attach a `--note` to any run to see score deltas, fixed checks, regressions, persistent and flapping checks, and crawl noise on the next run, or gate CI with `--fail-on-regression`.
 
 ## Performance
 
@@ -99,5 +99,5 @@ For SEO, readability, or AEO work, run `vrakhir`:
 ## Exit Codes
 
 - `0`: OK
-- `1`: Failed `--fail-on error` or `--fail-on warning`
+- `1`: Failed `--fail-on error`, `--fail-on warning`, or `--fail-on-regression`
 - `2`: CLI usage, HTTP, or IO error
