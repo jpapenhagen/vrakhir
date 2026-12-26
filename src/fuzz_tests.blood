@@ -1,0 +1,436 @@
+namespace vrakhir
+
+priv fn fuzz_is_valid_light(s: str) -> bool {
+    s == "green" || s == "orange" || s == "red"
+}
+
+priv fn fuzz_is_valid_severity(s: str) -> bool {
+    s == "good" || s == "warning" || s == "error"
+}
+
+priv fn fuzz_url(mut t: std.Tape) -> str {
+    let kind = t.pick(12)
+    if kind == 0 {
+        ""
+    } else if kind == 1 {
+        "https://example.com/guide"
+    } else if kind == 2 {
+        "http://www.example.org/café/guía?q=1#top"
+    } else if kind == 3 {
+        "//cdn.example.test/path/🏠"
+    } else if kind == 4 {
+        "https://"
+    } else if kind == 5 {
+        "http://:8080/bad"
+    } else if kind == 6 {
+        "javascript:void(0)"
+    } else if kind == 7 {
+        "mailto:user@example.com"
+    } else if kind == 8 {
+        "/relative/path/../café"
+    } else if kind == 9 {
+        "https://example.com/a/b/c?x=1&y=ñ#sec"
+    } else if kind == 10 {
+        t.ascii(32)
+    } else {
+        t.utf8(32)
+    }
+}
+
+priv fn fuzz_html_token(mut t: std.Tape) -> str {
+    let k = t.pick(56)
+    if k == 0 { "<!DOCTYPE html>" }
+    else if k == 1 { "<html lang=\"es\">" }
+    else if k == 2 { "<html lang='en-US'>" }
+    else if k == 3 { "</html>" }
+    else if k == 4 { "<head>" }
+    else if k == 5 { "</head>" }
+    else if k == 6 { "<title>" }
+    else if k == 7 { "</title>" }
+    else if k == 8 { "<meta charset=\"utf-8\">" }
+    else if k == 9 { "<meta name=\"description\" content=\"" }
+    else if k == 10 { "<meta name='robots' content='noindex, nofollow'>" }
+    else if k == 11 { "<meta property=\"og:title\" content=\"Título café 🏠\">" }
+    else if k == 12 { "<meta name=\"viewport\" content=\"width=device-width\">" }
+    else if k == 13 { "<link rel=\"canonical\" href=\"https://example.com/p\">" }
+    else if k == 14 { "<link rel=alternate hreflang=es href=/es>" }
+    else if k == 15 { "<link rel=\"alternate\" type=\"text/markdown\" href=\"/p.md\">" }
+    else if k == 16 { "<body>" }
+    else if k == 17 { "</body>" }
+    else if k == 18 { "<h1>" }
+    else if k == 19 { "</h1>" }
+    else if k == 20 { "<h2>" }
+    else if k == 21 { "</h2>" }
+    else if k == 22 { "<h3>" }
+    else if k == 23 { "</h3>" }
+    else if k == 24 { "<p>" }
+    else if k == 25 { "</p>" }
+    else if k == 26 { "<a href=\"/internal\">" }
+    else if k == 27 { "<a href='https://other.test/café' rel='nofollow'>" }
+    else if k == 28 { "</a>" }
+    else if k == 29 { "<div>" }
+    else if k == 30 { "</div>" }
+    else if k == 31 { "<a href=\"/wrap\"><div><span>nested</span></div>" }
+    else if k == 32 { "<nav aria-label=\"Breadcrumb\">" }
+    else if k == 33 { "</nav>" }
+    else if k == 34 { "<ul><li>item</li></ul>" }
+    else if k == 35 { "<table><tr><td>cell</td></tr></table>" }
+    else if k == 36 { "<img src=\"/a.jpg\" alt=\"café 🏠\">" }
+    else if k == 37 { "<img src=\"/no-alt.png\">" }
+    else if k == 38 { "<img alt=\"unclosed" }
+    else if k == 39 { "<!--" }
+    else if k == 40 { "-->" }
+    else if k == 41 { "<![CDATA[" }
+    else if k == 42 { "]]>" }
+    else if k == 43 { "<script>var x = \"<b>\";</script>" }
+    else if k == 44 { "<script>unclosed" }
+    else if k == 45 { "<script type=\"application/ld+json\">{\"@type\":\"Article\",\"headline\":\"Hi\"}</script>" }
+    else if k == 46 { "<script type='application/ld+json'>{broken" }
+    else if k == 47 { "<style>body{color:red;}</style>" }
+    else if k == 48 { "<style>unclosed" }
+    else if k == 49 { "<noscript>no js</noscript>" }
+    else if k == 50 { "áéíóú ñ €100 🏠 " }
+    else if k == 51 { "&amp; &#39; &#x1F3E0; &#999999999999; &nbsp; " }
+    else if k == 52 { "< > \" ' = / \n \t " }
+    else if k == 53 { "The quick brown fox jumps over the lazy dog. " }
+    else if k == 54 { t.ascii(16) }
+    else { t.utf8(16) }
+}
+
+priv fn fuzz_html_document(mut t: std.Tape, max_tokens: u64) -> str {
+    let count = t.uint_span(0, max_tokens)
+    let out = ""
+    for _ in 0..count {
+        out.push(fuzz_html_token(mut t))
+    }
+    out
+}
+
+priv fn fuzz_entity_token(mut t: std.Tape) -> str {
+    let k = t.pick(32)
+    if k == 0 { "&" }
+    else if k == 1 { ";" }
+    else if k == 2 { "&#" }
+    else if k == 3 { "&#x" }
+    else if k == 4 { "&#X" }
+    else if k == 5 { "&amp;" }
+    else if k == 6 { "&lt;" }
+    else if k == 7 { "&gt;" }
+    else if k == 8 { "&quot;" }
+    else if k == 9 { "&apos;" }
+    else if k == 10 { "&nbsp;" }
+    else if k == 11 { "&oacute;" }
+    else if k == 12 { "&ntilde;" }
+    else if k == 13 { "&iquest;" }
+    else if k == 14 { "&#0;" }
+    else if k == 15 { "&#39;" }
+    else if k == 16 { "&#55296;" }
+    else if k == 17 { "&#57343;" }
+    else if k == 18 { "&#1114111;" }
+    else if k == 19 { "&#1114112;" }
+    else if k == 20 { "&#99999999999999999999999;" }
+    else if k == 21 { "&#18446744073709551615;" }
+    else if k == 22 { "&#x1F3E0;" }
+    else if k == 23 { "&#xD800;" }
+    else if k == 24 { "&#x110000;" }
+    else if k == 25 { "&#xFFFFFFFFFFFFFFFF;" }
+    else if k == 26 { "&#x;" }
+    else if k == 27 { "&#;" }
+    else if k == 28 { "&unknown_entity_name;" }
+    else if k == 29 { "áñ€🏠" }
+    else if k == 30 { t.ascii(10) }
+    else { t.utf8(10) }
+}
+
+priv fn fuzz_entity_input(mut t: std.Tape, max_tokens: u64) -> str {
+    let count = t.uint_span(0, max_tokens)
+    let out = ""
+    for _ in 0..count {
+        out.push(fuzz_entity_token(mut t))
+    }
+    out
+}
+
+priv fn fuzz_lang(mut t: std.Tape) -> str {
+    let k = t.pick(8)
+    if k == 0 { "auto" }
+    else if k == 1 { "en" }
+    else if k == 2 { "es" }
+    else if k == 3 { "en-US" }
+    else if k == 4 { "es-BO" }
+    else if k == 5 { "fr" }
+    else if k == 6 { "" }
+    else { t.utf8(8) }
+}
+
+priv fn fuzz_keyphrase(mut t: std.Tape) -> str {
+    let k = t.pick(8)
+    if k == 0 { "" }
+    else if k == 1 { "coffee" }
+    else if k == 2 { "guía café" }
+    else if k == 3 { "🏠" }
+    else if k == 4 { "   " }
+    else if k == 5 { "quick brown fox" }
+    else if k == 6 { t.ascii(16) }
+    else { t.utf8(16) }
+}
+
+priv fn fuzz_robots_input(mut t: std.Tape) -> str {
+    let count = t.uint_span(0, 20)
+    let out = ""
+    for _ in 0..count {
+        let k = t.pick(16)
+        if k == 0 { out.push("User-agent: *\n") }
+        else if k == 1 { out.push("User-agent: GPTBot\n") }
+        else if k == 2 { out.push("User-agent: ClaudeBot\n") }
+        else if k == 3 { out.push("User-agent: PerplexityBot\n") }
+        else if k == 4 { out.push("User-agent: Google-Extended\n") }
+        else if k == 5 { out.push("Disallow: /\n") }
+        else if k == 6 { out.push("Disallow:\n") }
+        else if k == 7 { out.push("Allow: /\n") }
+        else if k == 8 { out.push("Sitemap: https://example.com/sitemap.xml\n") }
+        else if k == 9 { out.push("# comment áñ€🏠\n") }
+        else if k == 10 { out.push("Crawl-delay: 10\r\n") }
+        else if k == 11 { out.push(":") }
+        else if k == 12 { out.push("\n") }
+        else if k == 13 { out.push("   ") }
+        else if k == 14 { out.push(t.ascii(20)) }
+        else { out.push(t.utf8(20)) }
+    }
+    out
+}
+
+priv fn fuzz_llms_input(mut t: std.Tape) -> str {
+    let count = t.uint_span(0, 20)
+    let out = ""
+    for _ in 0..count {
+        let k = t.pick(12)
+        if k == 0 { out.push("# Example Docs\n") }
+        else if k == 1 { out.push("> Short summary with café 🏠\n") }
+        else if k == 2 { out.push("## Guides\n") }
+        else if k == 3 { out.push("- [Start](https://example.com/start): intro\n") }
+        else if k == 4 { out.push("- [Broken](") }
+        else if k == 5 { out.push("https://example.com/page\n") }
+        else if k == 6 { out.push("```code```\n") }
+        else if k == 7 { out.push("#") }
+        else if k == 8 { out.push("\n") }
+        else if k == 9 { out.push("áéíóú ñ € 🏠 ") }
+        else if k == 10 { out.push(t.ascii(20)) }
+        else { out.push(t.utf8(20)) }
+    }
+    out
+}
+
+priv fn fuzz_sitemap_input(mut t: std.Tape) -> str {
+    let count = t.uint_span(0, 24)
+    let out = ""
+    for _ in 0..count {
+        let k = t.pick(18)
+        if k == 0 { out.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") }
+        else if k == 1 { out.push("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">") }
+        else if k == 2 { out.push("</urlset>") }
+        else if k == 3 { out.push("<sitemapindex>") }
+        else if k == 4 { out.push("</sitemapindex>") }
+        else if k == 5 { out.push("<url>") }
+        else if k == 6 { out.push("</url>") }
+        else if k == 7 { out.push("<sitemap>") }
+        else if k == 8 { out.push("</sitemap>") }
+        else if k == 9 { out.push("<loc>") }
+        else if k == 10 { out.push("</loc>") }
+        else if k == 11 { out.push("<lastmod>2026-01-01</lastmod>") }
+        else if k == 12 { out.push("https://example.com/guide") }
+        else if k == 13 { out.push("https://example.com/café/🏠") }
+        else if k == 14 { out.push("<!--") }
+        else if k == 15 { out.push("-->") }
+        else if k == 16 { out.push(t.ascii(16)) }
+        else { out.push(t.utf8(16)) }
+    }
+    out
+}
+
+priv fn fuzz_assert_checks_and_score(checks: Vec<CheckResult>) {
+    for c in checks {
+        assert !c.id.is_empty()
+        assert fuzz_is_valid_severity(c.severity)
+    }
+    let score = score_checks(checks)
+    assert score.seo_score <= 100
+    assert score.readability_score <= 100
+    assert score.aeo_score <= 100
+    assert fuzz_is_valid_light(score.seo_light)
+    assert fuzz_is_valid_light(score.readability_light)
+    assert fuzz_is_valid_light(score.aeo_light)
+    assert score.errors + score.warnings + score.good == checks.len()
+}
+
+@tag("fuzz")
+test "fuzz parse_document on adversarial html and utf8" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let html = fuzz_html_document(mut t, 40)
+    let url = fuzz_url(mut t)
+    let doc = parse_document(html, url)
+
+    for h in doc.headings {
+        assert h.level >= 1 && h.level <= 6
+    }
+    let _ = doc.title.len() + doc.meta_description.len() + doc.body_text.len()
+    let _ = doc.images.len() + doc.links.len() + doc.paragraphs.len()
+    let _ = doc.json_ld_blocks.len() + doc.hreflang_links.len() + doc.section_word_counts.len()
+}
+
+@tag("fuzz")
+test "fuzz decode_html_entities on random and huge entities" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw = fuzz_entity_input(mut t, 24)
+    let decoded = decode_html_entities(raw)
+    assert decoded.len() <= raw.len()
+    if raw.is_empty() {
+        assert decoded.is_empty()
+    }
+}
+
+@tag("fuzz")
+test "fuzz end-to-end audit pipeline invariants" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let html = fuzz_html_document(mut t, 36)
+    let url = fuzz_url(mut t)
+    let doc = parse_document(html, url)
+
+    let kp_count = t.uint_span(0, 3)
+    let keyphrases: Vec<str> = []
+    for _ in 0..kp_count {
+        keyphrases.push(fuzz_keyphrase(mut t))
+    }
+
+    let syn_count = t.uint_span(0, 3)
+    let synonyms: Vec<str> = []
+    for _ in 0..syn_count {
+        synonyms.push(fuzz_keyphrase(mut t))
+    }
+
+    let opts = AuditOptions {
+        url: url.clone(),
+        keyphrases: keyphrases,
+        synonyms: synonyms,
+        lang: fuzz_lang(mut t),
+    }
+
+    let detected_lang = detect_language(doc, opts)
+    let _ = detected_lang.len()
+
+    let seo_checks = run_seo_checks(doc, opts)
+    let read_checks = run_readability_checks(doc, opts)
+    let aeo_checks = run_page_aeo_checks(doc)
+
+    let all: Vec<CheckResult> = []
+    for c in seo_checks {
+        all.push(c.clone())
+    }
+    for c in read_checks {
+        all.push(c.clone())
+    }
+    for c in aeo_checks {
+        all.push(c.clone())
+    }
+
+    fuzz_assert_checks_and_score(all)
+}
+
+@tag("fuzz")
+test "fuzz robots_txt, llms_txt, and sitemap_xml checks" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let robots = fuzz_robots_input(mut t)
+    let robots_checks = check_robots_txt(robots)
+    fuzz_assert_checks_and_score(robots_checks)
+
+    let llms = fuzz_llms_input(mut t)
+    let llms_checks = check_llms_txt(llms)
+    fuzz_assert_checks_and_score(llms_checks)
+
+    let xml = fuzz_sitemap_input(mut t)
+    let url = fuzz_url(mut t)
+    let sitemap_checks = check_sitemap_xml(xml, url)
+    fuzz_assert_checks_and_score(sitemap_checks)
+
+    let _ = is_sitemap_index(xml)
+    let urls = extract_sitemap_urls(xml, 10)
+    assert urls.len() <= 10
+    let child_sitemaps = extract_child_sitemap_urls(xml, 10)
+    assert child_sitemaps.len() <= 10
+}
+
+@tag("fuzz")
+test "fuzz format_report compact json markdown" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let check_count = t.uint_span(0, 8)
+    let checks: Vec<CheckResult> = []
+    for i in 0..check_count {
+        let sev = match t.pick(3) {
+            0 => Severity.Good,
+            1 => Severity.Warning,
+            _ => Severity.Error,
+        }
+        let cat = match t.pick(6) {
+            0 => Category.Technical,
+            1 => Category.Content,
+            2 => Category.Readability,
+            3 => Category.Schema,
+            4 => Category.Aeo,
+            _ => Category.Links,
+        }
+        let id = if t.bool() { "/page-$i:check_$i" } else { "check_$i" }
+        checks.push(make_check(
+            id,
+            cat,
+            sev,
+            t.utf8(24),
+            t.utf8(32),
+            t.utf8(24),
+        ))
+    }
+
+    let score = score_checks(checks)
+    let report = AuditReport {
+        target: fuzz_url(mut t),
+        lang: fuzz_lang(mut t),
+        word_count: t.uint_span(0, 50000),
+        score: score,
+        checks: checks,
+    }
+
+    let verbose = t.bool()
+    let compact_out = format_report(report, "compact", verbose)
+    let json_out = format_report(report, "json", verbose)
+    let md_out = format_report(report, "markdown", verbose)
+
+    assert !compact_out.is_empty()
+    assert !json_out.is_empty()
+    assert !md_out.is_empty()
+
+    let decoded = try std.json.decode<AuditReport>(json_out)
+    assert decoded.is_ok()
+}
+
+@tag("fuzz")
+test "fuzz url and path normalization helpers" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let a = fuzz_url(mut t)
+    let b = fuzz_url(mut t)
+
+    let host = extract_host(a)
+    assert !host.starts_with("www.")
+
+    let origin = origin_of_url(a)
+    assert origin.is_empty() || !origin.ends_with("/")
+
+    let norm = normalize_site_path(a)
+    assert norm.starts_with("/")
+
+    let _ = resolve_site_path(a, b)
+    let _ = is_non_navigational_href(b)
+    let _ = resolve_site_resource_url(a, b)
+    let _ = is_auditable_page_url(a)
+    let _ = is_html_content_type(b)
+    let _ = parse_batch_status_lines(a)
+    let _ = parse_batch_fetch_lines(b)
+}
