@@ -658,27 +658,48 @@ priv fn has_faq_or_howto_schema(json_ld_blocks: Vec<str>) -> bool {
 }
 
 pub fn run_page_aeo_checks(doc: HtmlDocument) -> Vec<CheckResult> {
+    run_page_aeo_checks_fast(doc, false, 0, 0, 0, false)
+}
+
+pub fn run_page_aeo_checks_fast(
+    doc: HtmlDocument,
+    has_heading_summary: bool,
+    summary_heading_count: u64,
+    summary_h1_count: u64,
+    summary_question_headings: u64,
+    summary_skipped: bool,
+) -> Vec<CheckResult> {
     let results: Vec<CheckResult> = Vec.with_capacity(6)
 
     // Single pass over headings for both direct-answer questions and semantic outline
+    let total_headings: u64 = 0
     let question_headings: u64 = 0
     let h1_count: u64 = 0
     let sub_count: u64 = 0
     let skipped = false
-    let prev_level: u8 = 0
-    for h in doc.headings {
-        if is_question_heading(h.text) {
-            question_headings += 1
+    if has_heading_summary {
+        total_headings = summary_heading_count
+        question_headings = summary_question_headings
+        h1_count = summary_h1_count
+        sub_count = if summary_heading_count >= summary_h1_count { summary_heading_count - summary_h1_count } else { 0 }
+        skipped = summary_skipped
+    } else {
+        total_headings = doc.headings.len()
+        let prev_level: u8 = 0
+        for h in doc.headings {
+            if is_question_heading(h.text) {
+                question_headings += 1
+            }
+            if h.level == 1 {
+                h1_count += 1
+            } else {
+                sub_count += 1
+            }
+            if prev_level > 0 && h.level > prev_level + 1 {
+                skipped = true
+            }
+            prev_level = h.level
         }
-        if h.level == 1 {
-            h1_count += 1
-        } else {
-            sub_count += 1
-        }
-        if prev_level > 0 && h.level > prev_level + 1 {
-            skipped = true
-        }
-        prev_level = h.level
     }
 
     // 1. Direct-answer & question-heading readiness
@@ -791,7 +812,7 @@ pub fn run_page_aeo_checks(doc: HtmlDocument) -> Vec<CheckResult> {
     }
 
     // 5. Clean semantic heading outline
-    if doc.headings.is_empty() {
+    if total_headings == 0 {
         results.push(make_check(
             "aeo-semantic-headings",
             Category.Aeo,

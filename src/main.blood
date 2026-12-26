@@ -626,7 +626,7 @@ pub fn should_fail_threshold(score: PageScore, fail_on: str) -> bool {
 
 pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditReport {
     let has_kp = !opts.keyphrases.is_empty()
-    let parsed = parse_document_for_audit(html, opts.url, has_kp, has_kp, false)
+    let parsed = parse_document_for_audit_summary(html, opts.url, has_kp, has_kp, false)
     let doc = parsed.doc
     let wc = parsed.body_word_count
     let detected_lang = detect_language(doc, opts)
@@ -638,11 +638,37 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
     }
 
     let checks: Vec<CheckResult> = Vec.with_capacity(40)
-    let seo_checks = run_seo_checks_with_word_count(doc, effective_opts, wc)
+    let seo_checks = run_seo_checks_fast(
+        doc,
+        effective_opts.url,
+        effective_opts.keyphrases,
+        effective_opts.synonyms,
+        wc,
+        parsed.has_img_summary,
+        parsed.img_total,
+        parsed.img_missing_alt,
+        parsed.img_non_empty_alt,
+        parsed.has_heading_summary,
+        parsed.h1_count,
+        parsed.heading_count,
+        parsed.sub_count,
+        parsed.skipped_heading_desc,
+        parsed.has_link_summary,
+        parsed.internal_link_count,
+        parsed.outbound_link_count,
+        parsed.generic_anchors,
+    )
     append_checks(mut seo_checks, mut checks)
     let read_checks = run_readability_checks(doc, effective_opts)
     append_checks(mut read_checks, mut checks)
-    let aeo_checks = run_page_aeo_checks(doc)
+    let aeo_checks = run_page_aeo_checks_fast(
+        doc,
+        parsed.has_heading_summary,
+        parsed.heading_count,
+        parsed.h1_count,
+        parsed.question_headings,
+        !parsed.skipped_heading_desc.is_empty(),
+    )
     append_checks(mut aeo_checks, mut checks)
 
     let score = score_checks(checks)
@@ -778,7 +804,7 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         synonyms: base_opts.synonyms,
         lang: base_opts.lang,
     }
-    let parsed = parse_document_for_audit(input.html, input.base_url, true, false, true)
+    let parsed = parse_document_for_audit_summary(input.html, input.base_url, true, false, true)
     let doc = parsed.doc
     let wc = parsed.body_word_count
     let plang = detect_language(doc, opts)
@@ -789,17 +815,43 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         lang: plang.clone(),
     }
     let page_checks: Vec<CheckResult> = Vec.with_capacity(32)
-    let seo_checks = run_seo_checks_with_word_count(doc, eff, wc)
+    let seo_checks = run_seo_checks_fast(
+        doc,
+        eff.url,
+        eff.keyphrases,
+        eff.synonyms,
+        wc,
+        parsed.has_img_summary,
+        parsed.img_total,
+        parsed.img_missing_alt,
+        parsed.img_non_empty_alt,
+        parsed.has_heading_summary,
+        parsed.h1_count,
+        parsed.heading_count,
+        parsed.sub_count,
+        parsed.skipped_heading_desc,
+        parsed.has_link_summary,
+        parsed.internal_link_count,
+        parsed.outbound_link_count,
+        parsed.generic_anchors,
+    )
     prefix_page_checks_move(input.check_label, mut seo_checks, mut page_checks)
     let read_checks = run_readability_checks(doc, eff)
     prefix_page_checks_move(input.check_label, mut read_checks, mut page_checks)
-    let aeo_checks = run_page_aeo_checks(doc)
+    let aeo_checks = run_page_aeo_checks_fast(
+        doc,
+        parsed.has_heading_summary,
+        parsed.heading_count,
+        parsed.h1_count,
+        parsed.question_headings,
+        !parsed.skipped_heading_desc.is_empty(),
+    )
     prefix_page_checks_move(input.check_label, mut aeo_checks, mut page_checks)
 
     let prominent_terms = extract_prominent_terms(doc.title, doc.body_text)
     let src_path = normalize_site_path(input.page_url)
     let resolved_links = extract_resolved_internal_links(doc, src_path)
-    let h1 = extract_first_h1(doc)
+    let h1 = if parsed.has_heading_summary { parsed.h1_text.clone() } else { extract_first_h1(doc) }
     let summary = SitePageSummary {
         url: input.page_url.clone(),
         title: std.mem.replace(mut doc.title, ""),
