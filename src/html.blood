@@ -564,6 +564,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let images: Vec<ImageInfo> = []
     let links: Vec<LinkInfo> = []
     let hreflang_links: Vec<HreflangLink> = []
+    let markdown_alternate = ""
     let json_ld_blocks: Vec<str> = []
     let paragraphs: Vec<str> = []
     let has_breadcrumbs = false
@@ -729,6 +730,16 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                                     let href_str = (get_attr(tag.attrs, "href") ?? "").trim()
                                     if !hl.is_empty() || !href_str.is_empty() {
                                         hreflang_links.push(HreflangLink { lang: move hl, href: move href_str })
+                                    }
+                                }
+                                if markdown_alternate.is_empty() {
+                                    if get_attr(tag.attrs, "type") is .Some(tval) {
+                                        if to_ascii_lower(tval.trim()).starts_with("text/markdown") {
+                                            let href_str = (get_attr(tag.attrs, "href") ?? "").trim()
+                                            if !href_str.is_empty() {
+                                                markdown_alternate = href_str
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -932,6 +943,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         images: move images,
         links: move links,
         hreflang_links: move hreflang_links,
+        markdown_alternate: move markdown_alternate,
         json_ld_blocks: move json_ld_blocks,
         paragraphs: move paragraphs,
         body_text: move body_text,

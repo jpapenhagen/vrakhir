@@ -263,6 +263,19 @@ pub fn run_page_aeo_checks(doc: HtmlDocument) -> Vec<CheckResult> {
         ))
     }
 
+    // 6. Optional Markdown twin link (<link rel="alternate" type="text/markdown">)
+    let md_alt = doc.markdown_alternate.trim()
+    if !md_alt.is_empty() {
+        results.push(make_check(
+            "aeo-markdown-twin",
+            Category.Aeo,
+            Severity.Good,
+            "Markdown twin available for AI agents",
+            "Found <link rel=\"alternate\" type=\"text/markdown\" href=\"$md_alt\">.",
+            "",
+        ))
+    }
+
     results
 }
 

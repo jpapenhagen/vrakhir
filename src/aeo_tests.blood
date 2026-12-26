@@ -255,3 +255,15 @@ test "aeo-schema-qa parses JSON-LD @type instead of raw substring matching" {
     let checks2 = run_page_aeo_checks(doc2)
     assert find_aeo_check(checks2, "aeo-schema-qa") is .Some(c) && c.severity == "good"
 }
+
+test "aeo-markdown-twin emits good when alternate text/markdown link is present and is silent otherwise" {
+    let with_md = "<html lang=\"en\"><head><link rel=\"alternate\" type=\"text/markdown\" href=\"https://example.com/guide.md\"></head><body><h1>Guide</h1><p>Body.</p></body></html>"
+    let doc_md = parse_document(with_md, "https://example.com/guide")
+    let checks_md = run_page_aeo_checks(doc_md)
+    assert find_aeo_check(checks_md, "aeo-markdown-twin") is .Some(c) && c.severity == "good"
+
+    let without_md = "<html lang=\"en\"><head><title>Plain HTML</title></head><body><h1>Guide</h1><p>Body.</p></body></html>"
+    let doc_plain = parse_document(without_md, "https://example.com/guide")
+    let checks_plain = run_page_aeo_checks(doc_plain)
+    assert find_aeo_check(checks_plain, "aeo-markdown-twin") is .None
+}

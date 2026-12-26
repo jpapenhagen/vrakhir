@@ -79,6 +79,7 @@ pub struct HtmlDocument {
     pub images: Vec<ImageInfo>,
     pub links: Vec<LinkInfo>,
     pub hreflang_links: Vec<HreflangLink>,
+    pub markdown_alternate: str,
     pub json_ld_blocks: Vec<str>,
     pub paragraphs: Vec<str>,
     pub body_text: str,

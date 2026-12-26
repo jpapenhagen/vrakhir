@@ -862,6 +862,17 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             ))
         }
 
+        if probe_markdown_twin(cfg.target) {
+            all_checks.push(make_check(
+                "aeo-markdown-twin",
+                Category.Aeo,
+                Severity.Good,
+                "Markdown twin available for AI agents",
+                "${cfg.target} serves text/markdown via Accept: text/markdown content negotiation.",
+                "",
+            ))
+        }
+
         let page_urls: Vec<str> = []
         let sitemap_opt = fetch_site_resource(cfg.target, "/sitemap.xml")
         if sitemap_opt is .Some(sitemap_xml) {
