@@ -654,6 +654,130 @@ priv fn extract_internal_links(doc: HtmlDocument) -> Vec<str> {
     out
 }
 
+priv fn check_site_broken_links_http(base_url: str, summaries: Vec<SitePageSummary>) -> CheckResult needs { std.sys.Process } {
+    let audited: Set<str> = Set.new()
+    for s in summaries {
+        audited.insert(normalize_site_path(s.url))
+    }
+    let probed: Set<str> = Set.new()
+    let broken: Vec<str> = []
+    let checked: u64 = 0
+    for s in summaries {
+        if checked >= 20 {
+            break
+        }
+        let src_path = normalize_site_path(s.url)
+        for raw_link in s.internal_links {
+            if checked >= 20 {
+                break
+            }
+            let target_path = resolve_site_path(src_path, raw_link)
+            if target_path.is_empty() || audited.contains(target_path) || probed.contains(target_path) {
+                continue
+            }
+            probed.insert(target_path.clone())
+            checked += 1
+            let probe_url = resolve_site_resource_url(base_url, target_path)
+            if probe_url.is_empty() {
+                continue
+            }
+            let status = probe_http_status(probe_url)
+            if status == 0 {
+                broken.push("${s.url} -> $target_path (unreachable)")
+            } else if status >= 400 {
+                broken.push("${s.url} -> $target_path (HTTP $status)")
+            }
+        }
+    }
+    if broken.is_empty() {
+        make_check(
+            "site-broken-links",
+            Category.Links,
+            Severity.Good,
+            "No broken internal links detected",
+            "Probed $checked unaudited internal link target(s); all returned healthy status codes.",
+            "",
+        )
+    } else {
+        let joined = std.text.join(broken, "; ")
+        make_check(
+            "site-broken-links",
+            Category.Links,
+            Severity.Error,
+            "Broken internal links detected",
+            "Found ${broken.len()} broken internal link(s): $joined.",
+            "Fix or remove broken internal links so visitors and crawlers do not hit 4xx/5xx responses.",
+        )
+    }
+}
+
+priv fn fs_target_exists(root_dir: str, target_path: str) -> bool needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let rel = if target_path.starts_with("/") {
+        target_path[1..target_path.len()].clone()
+    } else {
+        target_path.clone()
+    }
+    if rel.is_empty() {
+        let idx = std.path.join_in(flavor, root_dir, "index.html")
+        return std.sys.Fs.exists(idx) catch { std.sys.IoError { .. } => false }
+    }
+    let direct = std.path.join_in(flavor, root_dir, rel)
+    if (std.sys.Fs.exists(direct) catch { std.sys.IoError { .. } => false }) {
+        return true
+    }
+    let with_html = "${direct}.html"
+    if (std.sys.Fs.exists(with_html) catch { std.sys.IoError { .. } => false }) {
+        return true
+    }
+    let dir_idx = std.path.join_in(flavor, direct, "index.html")
+    std.sys.Fs.exists(dir_idx) catch { std.sys.IoError { .. } => false }
+}
+
+priv fn check_site_broken_links_dir(root_dir: str, summaries: Vec<SitePageSummary>) -> CheckResult needs { std.sys.Fs } {
+    let audited: Set<str> = Set.new()
+    for s in summaries {
+        audited.insert(normalize_site_path(s.url))
+    }
+    let checked_targets: Set<str> = Set.new()
+    let broken: Vec<str> = []
+    let checked: u64 = 0
+    for s in summaries {
+        let src_path = normalize_site_path(s.url)
+        for raw_link in s.internal_links {
+            let target_path = resolve_site_path(src_path, raw_link)
+            if target_path.is_empty() || audited.contains(target_path) || checked_targets.contains(target_path) {
+                continue
+            }
+            checked_targets.insert(target_path.clone())
+            checked += 1
+            if !fs_target_exists(root_dir, target_path) {
+                broken.push("${s.url} -> $target_path (missing file)")
+            }
+        }
+    }
+    if broken.is_empty() {
+        make_check(
+            "site-broken-links",
+            Category.Links,
+            Severity.Good,
+            "No broken internal links detected",
+            "Verified $checked additional internal link target(s) on disk.",
+            "",
+        )
+    } else {
+        let joined = std.text.join(broken, "; ")
+        make_check(
+            "site-broken-links",
+            Category.Links,
+            Severity.Error,
+            "Broken internal links detected",
+            "Found ${broken.len()} broken internal link(s): $joined.",
+            "Fix or remove broken internal links pointing to missing files.",
+        )
+    }
+}
+
 priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let html = load_html(cfg.target) catch {
         FetchError { message } => {
@@ -922,6 +1046,14 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
 
     for c in run_site_seo_checks(summaries) {
         all_checks.push(c.clone())
+    }
+    if !summaries.is_empty() {
+        let broken_check = if is_http_url(cfg.target) {
+            check_site_broken_links_http(cfg.target, summaries)
+        } else {
+            check_site_broken_links_dir(cfg.target, summaries)
+        }
+        all_checks.push(move broken_check)
     }
 
     let score = score_checks(all_checks)

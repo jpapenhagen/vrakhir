@@ -327,3 +327,40 @@ test "cli_compact_diff_caps_large_fixed_and_regressed_lists" {
     assert(json_out.contains("check-fixed-13"))
     assert(json_out.contains("check-reg-11"))
 }
+
+test "cli_site_broken_links_dir_detects_missing_targets" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("vrakhir-broken-")?
+        defer { tmp.close() catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("failed to clean temp dir") } }
+        let dir = tmp.path()
+        let flavor = std.path.host_flavor()
+        std.sys.write_text(std.path.join_in(flavor, dir, "index.html"), "<html><body><a href=\"/about.html\">About</a><a href=\"/missing.html\">Missing</a></body></html>")?
+        std.sys.write_text(std.path.join_in(flavor, dir, "about.html"), "<html><body><a href=\"/\">Home</a></body></html>")?
+
+        let summaries: Vec<SitePageSummary> = [
+            SitePageSummary {
+                url: "/index.html",
+                title: "Home",
+                h1: "Home",
+                meta_description: "Home",
+                internal_links: ["/about.html", "/missing.html"],
+                body_text: "Home",
+                word_count: 1,
+            },
+            SitePageSummary {
+                url: "/about.html",
+                title: "About",
+                h1: "About",
+                meta_description: "About",
+                internal_links: ["/"],
+                body_text: "About",
+                word_count: 1,
+            },
+        ]
+        let c = check_site_broken_links_dir(dir, summaries)
+        assert(c.id == "site-broken-links")
+        assert(c.severity == "error")
+        assert(c.detail.contains("/missing.html"))
+        assert(!c.detail.contains("/about.html"))
+    }
+}
