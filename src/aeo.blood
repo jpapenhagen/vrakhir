@@ -1,5 +1,6 @@
 namespace vrakhir
 
+@overflow(wrap)
 priv fn aeo_ascii_lower_byte(b: u8) -> u8 {
     if b >= 65 && b <= 90 {
         b + 32
@@ -8,6 +9,7 @@ priv fn aeo_ascii_lower_byte(b: u8) -> u8 {
     }
 }
 
+@overflow(wrap)
 priv fn aeo_starts_with_ascii_ci(b: [u8], start: u64, end: u64, pat: [u8]) -> bool {
     let plen = pat.len()
     if end - start < plen {
@@ -23,9 +25,13 @@ priv fn aeo_starts_with_ascii_ci(b: [u8], start: u64, end: u64, pat: [u8]) -> bo
     true
 }
 
+@overflow(wrap)
 priv fn is_question_heading(text: str) -> bool {
     let b: [u8] = text
     let n = b.len()
+    if n == 1 {
+        return b[0] == 63
+    }
     let start: u64 = 0
     while start < n && is_ascii_space(b[start]) {
         start += 1
@@ -94,15 +100,33 @@ priv fn is_question_heading(text: str) -> bool {
     }
 }
 
-priv fn is_concise_paragraph(text: str) -> bool {
-    let b: [u8] = text
+@inline(never)
+@overflow(wrap)
+priv fn aeo_is_concise_paragraph_simd(b: [u8]) -> bool {
     let n = b.len()
-    if n < 29 {
-        return false
-    }
     let count: u64 = 0
-    let in_word = false
-    for i in 0..n {
+    let carry: u32 = 0u32
+    let i: u64 = 0
+    let v_sp = std.simd.u8x32.splat(32u8)
+    while i + 32u64 <= n {
+        let v = std.simd.u8x32.load_slice(b, i)
+        let lt_mask = std.simd.boolx32.bitmask(v < v_sp)
+        if lt_mask != 0u32 {
+            break
+        }
+        let sp_mask = std.simd.boolx32.bitmask(v == v_sp)
+        let non_ws = sp_mask ^ 4294967295u32
+        let prev_non_ws = (non_ws << 1u32) | carry
+        let starts = non_ws & (prev_non_ws ^ 4294967295u32)
+        count += std.u32.popcount(starts).to_u64()
+        if count > 80 {
+            return false
+        }
+        carry = non_ws >> 31u32
+        i += 32u64
+    }
+    let in_word = carry != 0u32
+    while i < n {
         let c = b[i]
         if c > 32 {
             if !in_word {
@@ -121,14 +145,26 @@ priv fn is_concise_paragraph(text: str) -> bool {
             }
             in_word = true
         }
+        i += 1
     }
     count >= 15
+}
+
+@overflow(wrap)
+priv fn is_concise_paragraph(text: str) -> bool {
+    let b: [u8] = text
+    let n = b.len()
+    if n < 29 {
+        return false
+    }
+    aeo_is_concise_paragraph_simd(b)
 }
 
 priv fn is_qa_schema_type(t: str) -> bool {
     t == "FAQPage" || t == "HowTo" || t == "QAPage"
 }
 
+@overflow(wrap)
 priv fn is_qa_schema_type_bytes(b: [u8], start: u64, end: u64) -> bool {
     let s = start
     while s < end && is_ascii_space(b[s]) {
@@ -153,6 +189,7 @@ priv fn is_qa_schema_type_bytes(b: [u8], start: u64, end: u64) -> bool {
     }
 }
 
+@overflow(wrap)
 priv fn json_skip_ws(b: [u8], mut pos: u64) {
     let n = b.len()
     while pos < n {
@@ -168,6 +205,7 @@ priv fn json_skip_ws(b: [u8], mut pos: u64) {
 // Scans a JSON string starting at opening '"'. Returns false if malformed.
 // Sets s_start..s_end to the raw interior slice, has_escape if any '\' was seen,
 // and saw_u_esc if any '\u' escape was seen.
+@overflow(wrap)
 priv fn json_scan_string(
     b: [u8],
     mut pos: u64,
@@ -221,6 +259,7 @@ priv fn json_scan_string(
     false
 }
 
+@overflow(wrap)
 priv fn json_skip_number(b: [u8], mut pos: u64) -> bool {
     let n = b.len()
     if pos < n && b[pos] == 45 {
@@ -263,6 +302,7 @@ priv fn json_skip_number(b: [u8], mut pos: u64) -> bool {
     true
 }
 
+@overflow(wrap)
 priv fn json_skip_value(b: [u8], mut pos: u64, depth: u64, mut saw_u_esc: bool) -> bool {
     if depth > 64 {
         return false
@@ -368,6 +408,7 @@ priv fn json_skip_value(b: [u8], mut pos: u64, depth: u64, mut saw_u_esc: bool) 
     }
 }
 
+@overflow(wrap)
 priv fn json_scan_type_value(b: [u8], mut pos: u64, depth: u64, mut matched: bool, mut saw_u_esc: bool) -> bool {
     matched = false
     json_skip_ws(b, mut pos)
@@ -432,6 +473,7 @@ priv fn json_scan_type_value(b: [u8], mut pos: u64, depth: u64, mut matched: boo
 }
 
 // Scans a JSON-LD node (object or array) validating syntax and setting `found` if it matches QA schema.
+@overflow(wrap)
 priv fn json_scan_qa_node(b: [u8], mut pos: u64, depth: u64, mut found: bool, mut saw_u_esc: bool) -> bool {
     found = false
     if depth > 64 {
