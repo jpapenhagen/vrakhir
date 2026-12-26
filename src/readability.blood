@@ -800,19 +800,29 @@ priv fn is_es_participle(w: str) -> bool {
 }
 
 priv fn is_es_se_passive_verb(w: str) -> bool {
-    if w.len() < 4 {
+    if w.len() < 3 {
         return false
     }
-    if w == "vende" || w == "alquila" || w == "utiliza" || w == "usa" || w == "recomienda"
-        || w == "construyó" || w == "realizó" || w == "aprobó" || w == "publicó"
-        || w == "ofrece" || w == "muestra" || w == "requiere" || w == "necesita"
-        || w == "calcula" || w == "evalúa" || w == "aplica" || w == "considera"
-        || w == "permite" || w == "encuentra" || w == "produce"
-    {
-        return true
-    }
-    w.ends_with("aron") || w.ends_with("eron") || w.ends_with("arán") || w.ends_with("erán") || w.ends_with("irán")
-        || (w.len() >= 6 && (w.ends_with("an") || w.ends_with("en")))
+    w == "vende" || w == "venden"
+        || w == "alquila" || w == "alquilan"
+        || w == "utiliza" || w == "utilizan"
+        || w == "usa" || w == "usan"
+        || w == "recomienda" || w == "recomiendan"
+        || w == "construyó" || w == "construyeron"
+        || w == "realizó" || w == "realizaron"
+        || w == "aprobó" || w == "aprobaron"
+        || w == "publicó" || w == "publicaron"
+        || w == "ofrece" || w == "ofrecen"
+        || w == "muestra" || w == "muestran"
+        || w == "requiere" || w == "requieren"
+        || w == "necesita" || w == "necesitan"
+        || w == "calcula" || w == "calculan"
+        || w == "evalúa" || w == "evalúan"
+        || w == "aplica" || w == "aplican"
+        || w == "considera" || w == "consideran"
+        || w == "permite" || w == "permiten"
+        || w == "encuentra" || w == "encuentran"
+        || w == "produce" || w == "producen"
 }
 
 priv fn sentence_is_passive(words: Vec<str>, lang: str) -> bool {

@@ -231,3 +231,18 @@ test "readability-consecutive-sentences resets across paragraph boundaries and s
     let consec_c = find_readability_check(checks, "readability-consecutive-sentences")
     assert consec_c is .Some(c) && c.severity == "good"
 }
+
+test "Spanish passive voice does not flag reflexive pronominal verbs" {
+    let html = """
+<html lang="es">
+<body>
+  <h1>Vida en la ciudad</h1>
+  <p>Muchas familias se mudan al norte cada año. Además, los usuarios se registran en línea sin trámites largos. También los vecinos se comunican por grupos locales. Por eso se sienten más cómodos y se mantienen informados. Finalmente, todos se benefician de reglas claras.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/ciudad")
+    let checks = run_readability_checks(doc, default_audit_options())
+    let passive_c = find_readability_check(checks, "readability-passive-voice")
+    assert passive_c is .Some(c) && c.severity == "good"
+}
