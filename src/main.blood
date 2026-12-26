@@ -779,15 +779,34 @@ priv fn check_site_broken_links_dir(root_dir: str, summaries: Vec<SitePageSummar
 }
 
 priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
-    let html = load_html(cfg.target) catch {
-        FetchError { message } => {
-            std.sys.Stdio.eprintln("vrakhir error: $message")
+    let html = ""
+    let fetched_final_url = ""
+    if is_http_url(cfg.target) {
+        let resp = fetch_http(cfg.target) catch {
+            FetchError { message } => {
+                std.sys.Stdio.eprintln("vrakhir error: $message")
+                return 2
+            },
+        }
+        if !is_html_content_type(resp.content_type) {
+            std.sys.Stdio.eprintln("vrakhir error: expected HTML response, got '${resp.content_type}' for ${cfg.target}")
             return 2
-        },
+        }
+        html = resp.body
+        fetched_final_url = resp.final_url
+    } else {
+        html = load_html(cfg.target) catch {
+            FetchError { message } => {
+                std.sys.Stdio.eprintln("vrakhir error: $message")
+                return 2
+            },
+        }
     }
 
     let effective_url = if !cfg.url.is_empty() {
         cfg.url.clone()
+    } else if !fetched_final_url.is_empty() {
+        fetched_final_url.clone()
     } else if is_http_url(cfg.target) {
         cfg.target.clone()
     } else {
@@ -896,7 +915,7 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         }
 
         for page_url in page_urls {
-            let html = fetch_url(page_url) catch {
+            let resp = fetch_http(page_url) catch {
                 FetchError { message } => {
                     all_checks.push(make_check(
                         "$page_url:fetch-error",
@@ -909,6 +928,18 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     continue
                 },
             }
+            if !is_html_content_type(resp.content_type) {
+                all_checks.push(make_check(
+                    "$page_url:non-html-response",
+                    Category.Technical,
+                    Severity.Warning,
+                    "[$page_url] Non-HTML response skipped",
+                    "Received Content-Type '${resp.content_type}' instead of text/html.",
+                    "Remove non-HTML endpoints (JSON, XML, plain text) from your XML sitemap.",
+                ))
+                continue
+            }
+            let html = resp.body
             let base_opts = default_audit_options()
             let opts = AuditOptions {
                 url: page_url.clone(),
