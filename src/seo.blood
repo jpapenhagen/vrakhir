@@ -1347,6 +1347,60 @@ priv fn check_technical_and_social(doc: HtmlDocument, mut out: Vec<CheckResult>)
             "Add lang=\"en\" or lang=\"es\" (matching the page language) to the <html> tag.",
         ))
     }
+
+    // <meta charset>
+    let cs = doc.charset.trim()
+    if !cs.is_empty() {
+        out.push(make_check(
+            "seo-charset",
+            Category.Technical,
+            Severity.Good,
+            "Character encoding declared",
+            "Document declares charset \"$cs\".",
+            "",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-charset",
+            Category.Technical,
+            Severity.Warning,
+            "Missing <meta charset> declaration",
+            "No <meta charset=\"utf-8\"> or Content-Type charset meta tag was found.",
+            "Add <meta charset=\"utf-8\"> at the top of <head>.",
+        ))
+    }
+
+    // <meta name="viewport">
+    let vp = doc.viewport.trim()
+    let vp_low = to_ascii_lower(vp).replace(" ", "")
+    if !vp.is_empty() && vp_low.contains("width=device-width") {
+        out.push(make_check(
+            "seo-viewport",
+            Category.Technical,
+            Severity.Good,
+            "Responsive viewport meta tag present",
+            "Viewport is configured as \"$vp\".",
+            "",
+        ))
+    } else if vp.is_empty() {
+        out.push(make_check(
+            "seo-viewport",
+            Category.Technical,
+            Severity.Warning,
+            "Missing mobile viewport meta tag",
+            "No <meta name=\"viewport\"> tag was found.",
+            "Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"> for mobile-friendly indexing.",
+        ))
+    } else {
+        out.push(make_check(
+            "seo-viewport",
+            Category.Technical,
+            Severity.Warning,
+            "Viewport meta tag missing width=device-width",
+            "Viewport content \"$vp\" does not include width=device-width.",
+            "Update <meta name=\"viewport\"> to include width=device-width, initial-scale=1.",
+        ))
+    }
 }
 
 // ============================================================================

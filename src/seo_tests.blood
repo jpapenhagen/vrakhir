@@ -632,3 +632,38 @@ test "seo-social-meta warns on relative og:image or og:url" {
     assert c.detail.contains("og:image")
     assert c.detail.contains("og:url")
 }
+
+test "seo-charset and seo-viewport validate mobile and encoding meta tags" {
+    let good_html = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Mobile Ready Page Title Example</title></head><body><h1>Ready</h1><p>Body.</p></body></html>"
+    let good_doc = parse_document(good_html, "https://example.com/ready")
+    let good_checks = run_seo_checks(good_doc, default_audit_options())
+
+    let .Some(c_cs) = seo_find_check(good_checks, "seo-charset") else {
+        assert false
+        return
+    }
+    assert c_cs.severity == "good"
+
+    let .Some(c_vp) = seo_find_check(good_checks, "seo-viewport") else {
+        assert false
+        return
+    }
+    assert c_vp.severity == "good"
+
+    // http-equiv Content-Type charset and missing width=device-width
+    let partial_html = "<!DOCTYPE html><html lang=\"en\"><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta name=\"viewport\" content=\"initial-scale=1\"><title>Partial Viewport Test Page Title</title></head><body><h1>Partial</h1><p>Body.</p></body></html>"
+    let partial_doc = parse_document(partial_html, "https://example.com/partial")
+    let partial_checks = run_seo_checks(partial_doc, default_audit_options())
+
+    let .Some(p_cs) = seo_find_check(partial_checks, "seo-charset") else {
+        assert false
+        return
+    }
+    assert p_cs.severity == "good"
+
+    let .Some(p_vp) = seo_find_check(partial_checks, "seo-viewport") else {
+        assert false
+        return
+    }
+    assert p_vp.severity == "warning"
+}

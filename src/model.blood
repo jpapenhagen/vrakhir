@@ -62,6 +62,8 @@ pub struct HtmlDocument {
     pub meta_robots: str,
     pub canonical: str,
     pub lang: str,
+    pub charset: str,
+    pub viewport: str,
     pub og_title: str,
     pub og_description: str,
     pub og_image: str,
