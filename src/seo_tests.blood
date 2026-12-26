@@ -981,3 +981,340 @@ test "site-internal-link-suggestions requires >= 2 shared stemmed terms and caps
     }
     assert wc.severity == "good"
 }
+
+test "seo-schema-content-mismatch verifies FAQPage questions against visible text and headings" {
+    let good_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Shipping FAQ</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": "How does international shipping work?",
+                "acceptedAnswer": {"@type": "Answer", "text": "We ship worldwide in 5 to 7 business days."}
+            },
+            {
+                "@type": "Question",
+                "name": "What is the return policy for damaged items?",
+                "acceptedAnswer": {"@type": "Answer", "text": "You can return damaged items within 30 days."}
+            }
+        ]
+    }
+    </script>
+</head>
+<body>
+    <h1>Shipping &amp; Returns FAQ</h1>
+    <h2>International Shipping: How It Works</h2>
+    <p>We ship worldwide in 5 to 7 business days with full tracking.</p>
+    <h2>Return Policy for Damaged Items</h2>
+    <p>Contact support within 30 days for a free replacement.</p>
+</body>
+</html>
+"""
+    let good_doc = parse_document(good_html, "https://example.com/faq")
+    let good_checks = run_seo_checks(good_doc, default_audit_options())
+    let .Some(gc) = seo_find_check(good_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert gc.severity == "good"
+
+    let drift_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Shipping FAQ</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": "Do you accept cryptocurrency payments?",
+                "acceptedAnswer": {"@type": "Answer", "text": "Yes, we accept Bitcoin."}
+            }
+        ]
+    }
+    </script>
+</head>
+<body>
+    <h1>Shipping FAQ</h1>
+    <p>We ship all orders via standard ground courier within three business days.</p>
+</body>
+</html>
+"""
+    let drift_doc = parse_document(drift_html, "https://example.com/faq")
+    let drift_checks = run_seo_checks(drift_doc, default_audit_options())
+    let .Some(dc) = seo_find_check(drift_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert dc.severity == "warning"
+    assert dc.detail.contains("cryptocurrency")
+    assert dc.fix.contains("FAQPage.Question.name")
+}
+
+test "seo-schema-content-mismatch matches formatted prices and flags drifted Product, Offer, and RealEstateListing" {
+    // Formatted price variants ($1,200 vs 1200, 49,99 EUR vs 49.99, 250.000,00 vs 250000) should pass
+    let good_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Pro Espresso Machine &amp; Downtown Loft</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Product",
+                "name": "Pro Espresso Machine",
+                "offers": [
+                    {"@type": "Offer", "price": 1200, "priceCurrency": "USD"},
+                    {"@type": "Offer", "price": 49.99, "priceCurrency": "EUR"}
+                ]
+            },
+            {
+                "@type": "RealEstateListing",
+                "name": "Sunny Downtown Loft",
+                "url": "https://example.com/loft",
+                "offers": {"@type": "Offer", "price": "250000.00", "priceCurrency": "EUR"}
+            }
+        ]
+    }
+    </script>
+</head>
+<body>
+    <h1>Pro Espresso Machine</h1>
+    <p>Available today for $1,200.00 with accessory kit at 49,99 €.</p>
+    <h2>Sunny Downtown Loft</h2>
+    <p>Listed at € 250.000,00 in the city center.</p>
+</body>
+</html>
+"""
+    let good_doc = parse_document(good_html, "https://example.com/shop")
+    let good_checks = run_seo_checks(good_doc, default_audit_options())
+    let .Some(gc) = seo_find_check(good_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert gc.severity == "good"
+
+    // Drifted price (1200 vs $1,500 and trap numbers $1,200,000 / "Room 1, 200 sqft") and drifted product name
+    let drift_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Coffee Grinder</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Product",
+                "name": "Phantom Titanium Kettle",
+                "offers": {"@type": "Offer", "price": 1200, "priceCurrency": "USD"}
+            },
+            {
+                "@type": "Offer",
+                "name": "Hidden VIP Bundle",
+                "price": "89.50",
+                "priceCurrency": "USD"
+            }
+        ]
+    }
+    </script>
+</head>
+<body>
+    <h1>Burr Coffee Grinder</h1>
+    <p>Current price: $1,500. Room 1, 200 sqft warehouse with $1,200,000 inventory.</p>
+</body>
+</html>
+"""
+    let drift_doc = parse_document(drift_html, "https://example.com/grinder")
+    let drift_checks = run_seo_checks(drift_doc, default_audit_options())
+    let .Some(dc) = seo_find_check(drift_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert dc.severity == "warning"
+    assert dc.fix.contains("Product.name")
+    assert dc.fix.contains("Product.offers.price")
+    assert dc.fix.contains("Offer.name")
+    assert dc.fix.contains("Offer.price")
+}
+
+test "seo-schema-content-mismatch checks Article, BlogPosting, and NewsArticle headlines" {
+    let good_html = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <title>Guía de Café de Especialidad | Blog</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        "headline": "Guia de Cafe de Especialidad!",
+        "author": "Ana",
+        "datePublished": "2026-02-01",
+        "image": "https://example.com/coffee.jpg"
+    }
+    </script>
+</head>
+<body>
+    <h1>Guía de Café de Especialidad</h1>
+    <p>Aprende a preparar café filtrado en casa.</p>
+</body>
+</html>
+"""
+    let good_doc = parse_document(good_html, "https://example.com/cafe")
+    let good_checks = run_seo_checks(good_doc, default_audit_options())
+    let .Some(gc) = seo_find_check(good_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert gc.severity == "good"
+
+    let drift_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Spring Gardening Tips</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        "headline": "Quantum Computing Breakthrough Announced Today",
+        "author": "Reporter",
+        "datePublished": "2026-02-01",
+        "image": "https://example.com/img.jpg"
+    }
+    </script>
+</head>
+<body>
+    <h1>Spring Gardening Tips</h1>
+    <p>Prepare your raised beds with fresh compost before planting tomatoes.</p>
+</body>
+</html>
+"""
+    let drift_doc = parse_document(drift_html, "https://example.com/garden")
+    let drift_checks = run_seo_checks(drift_doc, default_audit_options())
+    let .Some(dc) = seo_find_check(drift_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert dc.severity == "warning"
+    assert dc.detail.contains("Quantum Computing")
+    assert dc.fix.contains("NewsArticle.headline")
+}
+
+test "seo-schema-content-mismatch validates BreadcrumbList items against nav links and visible text" {
+    let good_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Espresso Grinders</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://example.com/"},
+            {"@type": "ListItem", "position": 2, "name": "Coffee Gear", "item": "https://example.com/gear"},
+            {"@type": "ListItem", "position": 3, "name": "Espresso Grinders", "item": "https://example.com/gear/grinders"}
+        ]
+    }
+    </script>
+</head>
+<body>
+    <nav aria-label="Breadcrumb">
+        <a href="/">Home</a> &gt; <a href="/gear">Coffee Gear</a> &gt; <span>Espresso Grinders</span>
+    </nav>
+    <h1>Espresso Grinders</h1>
+    <p>Compare flat burr and conical burr espresso grinders.</p>
+</body>
+</html>
+"""
+    let good_doc = parse_document(good_html, "https://example.com/gear/grinders")
+    let good_checks = run_seo_checks(good_doc, default_audit_options())
+    let .Some(gc) = seo_find_check(good_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert gc.severity == "good"
+
+    let drift_html = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Espresso Grinders</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://example.com/"},
+            {"@type": "ListItem", "position": 2, "name": "Secret Luxury Yachts", "item": "https://example.com/yachts"}
+        ]
+    }
+    </script>
+</head>
+<body>
+    <nav aria-label="Breadcrumb"><a href="/">Home</a></nav>
+    <h1>Espresso Grinders</h1>
+    <p>Compare flat burr and conical burr espresso grinders.</p>
+</body>
+</html>
+"""
+    let drift_doc = parse_document(drift_html, "https://example.com/gear/grinders")
+    let drift_checks = run_seo_checks(drift_doc, default_audit_options())
+    let .Some(dc) = seo_find_check(drift_checks, "seo-schema-content-mismatch") else {
+        assert false
+        return
+    }
+    assert dc.severity == "warning"
+    assert dc.detail.contains("Secret Luxury Yachts")
+    assert dc.fix.contains("BreadcrumbList.itemListElement[].name")
+}
+
+test "seo-schema-content-mismatch stays silent when no relevant JSON-LD exists or body text is empty" {
+    // 1. No JSON-LD at all
+    let no_schema_html = "<html lang=\"en\"><head><title>Plain Page</title></head><body><h1>Plain</h1><p>Some content.</p></body></html>"
+    let no_schema_doc = parse_document(no_schema_html, "https://example.com/plain")
+    assert seo_find_check(run_seo_checks(no_schema_doc, default_audit_options()), "seo-schema-content-mismatch") is .None
+
+    // 2. Only Organization / WebSite schema (no content-drift types)
+    let org_html = """
+<html lang="en">
+<head>
+    <title>About Acme</title>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Organization", "name": "Acme Corp", "url": "https://example.com", "logo": "https://example.com/logo.png"}
+    </script>
+</head>
+<body><h1>About Us</h1><p>We build tools.</p></body>
+</html>
+"""
+    let org_doc = parse_document(org_html, "https://example.com/about")
+    assert seo_find_check(run_seo_checks(org_doc, default_audit_options()), "seo-schema-content-mismatch") is .None
+
+    // 3. Empty body_text with Article schema -> no false warning
+    let empty_body_html = """
+<html lang="en">
+<head>
+    <title>Empty Body Page</title>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "Article", "headline": "Unmatched Headline", "author": "Sam", "datePublished": "2026-01-01", "image": "https://example.com/a.jpg"}
+    </script>
+</head>
+<body></body>
+</html>
+"""
+    let empty_body_doc = parse_document(empty_body_html, "https://example.com/empty")
+    assert seo_find_check(run_seo_checks(empty_body_doc, default_audit_options()), "seo-schema-content-mismatch") is .None
+}
