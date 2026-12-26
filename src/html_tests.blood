@@ -200,3 +200,41 @@ test "extract_host normalizes scheme, www, port, and relative urls" {
     assert extract_host("/relative/path") == ""
     assert extract_host("#anchor") == ""
 }
+
+test "parse_document excludes UI chrome tags from prose while preserving links and headings" {
+    let html = """
+<!DOCTYPE html>
+<html lang="en">
+<head><title>Prose Extraction Test</title></head>
+<body>
+    <nav aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/catalog">Catalog</a></nav>
+    <form><select><option>All cities<option>North district</select><button>Search now</button></form>
+    <aside><p>Sidebar promo text that is not article prose.</p><a href="/promo">Promo</a></aside>
+    <dialog><p>Cookie consent modal message.</p></dialog>
+    <template><p>Hidden template content.</p></template>
+    <svg><text>SVG icon label</text></svg>
+    <main>
+        <h1>Main Article Heading</h1>
+        <p>First real prose paragraph with useful information.</p>
+    </main>
+    <footer><p>Copyright footer notice.</p><a href="/privacy">Privacy Policy</a></footer>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/article")
+
+    assert doc.has_breadcrumbs == true
+    assert doc.headings.len() == 1
+    assert doc.headings[0].text == "Main Article Heading"
+    assert doc.links.len() == 4
+    assert doc.paragraphs.len() == 1
+    assert doc.paragraphs[0] == "First real prose paragraph with useful information."
+    assert doc.body_text.contains("First real prose paragraph")
+    assert !doc.body_text.contains("All cities")
+    assert !doc.body_text.contains("Search now")
+    assert !doc.body_text.contains("Sidebar promo")
+    assert !doc.body_text.contains("Cookie consent")
+    assert !doc.body_text.contains("Hidden template")
+    assert !doc.body_text.contains("SVG icon")
+    assert !doc.body_text.contains("Copyright footer")
+}

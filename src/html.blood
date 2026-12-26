@@ -93,6 +93,34 @@ priv fn is_block_tag(name: str) -> bool {
         || name == "table"
 }
 
+priv fn is_non_prose_tag(name: str) -> bool {
+    name == "nav"
+        || name == "footer"
+        || name == "aside"
+        || name == "form"
+        || name == "button"
+        || name == "select"
+        || name == "option"
+        || name == "dialog"
+}
+
+priv fn pop_chrome_tag(mut stack: Vec<str>, name: str) {
+    let idx = stack.len()
+    let found = false
+    while idx > 0 {
+        idx -= 1
+        if stack[idx] == name {
+            found = true
+            break
+        }
+    }
+    if found {
+        while stack.len() > idx {
+            let _ = stack.pop() catch { NotFound => break }
+        }
+    }
+}
+
 priv fn heading_level(name: str) -> u8 {
     if name == "h1" {
         1
@@ -510,6 +538,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
     let in_link = false
     let link_href = ""
     let link_rel = ""
+    let chrome_stack: Vec<str> = []
 
     let n = html.len()
     let i: u64 = 0
@@ -560,6 +589,17 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     if !has_breadcrumbs && attrs_indicate_breadcrumbs(tag.attrs) {
                         has_breadcrumbs = true
                     }
+
+                    if is_non_prose_tag(tag.name) && !tag.self_closing {
+                        let dup_option = tag.name == "option"
+                            && !chrome_stack.is_empty()
+                            && chrome_stack[chrome_stack.len() - 1] == "option"
+                        if !dup_option {
+                            chrome_stack.push(tag.name.clone())
+                        }
+                    }
+
+                    let in_chrome = !chrome_stack.is_empty()
 
                     if tag.name == "html" && lang.is_empty() {
                         if get_attr(tag.attrs, "lang") is .Some(l) {
@@ -626,14 +666,16 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                             link_buf = ""
                         }
                     } else if tag.name == "p" {
-                        if in_paragraph {
-                            let ptxt = normalize_whitespace(para_buf)
-                            if !ptxt.is_empty() {
-                                paragraphs.push(move ptxt)
+                        if !in_chrome {
+                            if in_paragraph {
+                                let ptxt = normalize_whitespace(para_buf)
+                                if !ptxt.is_empty() {
+                                    paragraphs.push(move ptxt)
+                                }
                             }
+                            in_paragraph = true
+                            para_buf = ""
                         }
-                        in_paragraph = true
-                        para_buf = ""
                     } else if tag.name == "ul" || tag.name == "ol" {
                         list_count += 1
                     } else if tag.name == "table" {
@@ -641,17 +683,19 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                     } else {
                         let hlevel = heading_level(tag.name)
                         if hlevel > 0 {
-                            let sec_words = count_words(section_buf)
-                            if sec_words > 0 {
-                                section_word_counts.push(sec_words)
+                            if !in_chrome {
+                                let sec_words = count_words(section_buf)
+                                if sec_words > 0 {
+                                    section_word_counts.push(sec_words)
+                                }
+                                section_buf = ""
                             }
-                            section_buf = ""
                             active_heading_level = hlevel
                             heading_buf = ""
                         }
                     }
 
-                    if !in_head && is_block_tag(tag.name) {
+                    if !in_head && !in_chrome && is_block_tag(tag.name) {
                         body_buf.push(" ")
                         section_buf.push(" ")
                     }
@@ -659,6 +703,11 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         // already handled above
                     }
                 } else {
+                    if is_non_prose_tag(tag.name) {
+                        pop_chrome_tag(mut chrome_stack, tag.name)
+                    }
+                    let in_chrome = !chrome_stack.is_empty()
+
                     if tag.name == "head" {
                         in_head = false
                     } else if tag.name == "title" {
@@ -668,7 +717,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         in_title = false
                         title_buf = ""
                     } else if tag.name == "p" {
-                        if in_paragraph {
+                        if !in_chrome && in_paragraph {
                             let ptxt = normalize_whitespace(para_buf)
                             if !ptxt.is_empty() {
                                 paragraphs.push(move ptxt)
@@ -703,7 +752,7 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
                         }
                     }
 
-                    if !in_head && is_block_tag(tag.name) {
+                    if !in_head && !in_chrome && is_block_tag(tag.name) {
                         body_buf.push(" ")
                         section_buf.push(" ")
                     }
@@ -725,14 +774,17 @@ pub fn parse_document(html: str, base_url: str) -> HtmlDocument {
         if in_title {
             title_buf.push(decoded)
         } else if !in_head {
-            body_buf.push(decoded)
+            if chrome_stack.is_empty() {
+                body_buf.push(decoded)
+                if active_heading_level == 0 {
+                    section_buf.push(decoded)
+                }
+                if in_paragraph {
+                    para_buf.push(decoded)
+                }
+            }
             if active_heading_level > 0 {
                 heading_buf.push(decoded)
-            } else {
-                section_buf.push(decoded)
-            }
-            if in_paragraph {
-                para_buf.push(decoded)
             }
             if in_link {
                 link_buf.push(decoded)

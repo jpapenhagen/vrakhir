@@ -451,6 +451,7 @@ priv fn has_en_transition_phrase(padded_lower: str) -> bool {
 
 priv fn is_es_transition_word(w: str) -> bool {
     w == "además"
+        || w == "ademas"
         || w == "asimismo"
         || w == "finalmente"
         || w == "primero"
@@ -458,18 +459,28 @@ priv fn is_es_transition_word(w: str) -> bool {
         || w == "tercero"
         || w == "luego"
         || w == "después"
+        || w == "despues"
+        || w == "antes"
         || w == "entonces"
         || w == "también"
+        || w == "tambien"
         || w == "tampoco"
         || w == "aunque"
         || w == "porque"
         || w == "mientras"
+        || w == "cuando"
+        || w == "donde"
+        || w == "si"
+        || w == "como"
+        || w == "según"
+        || w == "segun"
         || w == "igualmente"
         || w == "incluso"
         || w == "pero"
         || w == "sino"
         || w == "pues"
         || w == "así"
+        || w == "asi"
         || w == "consecuentemente"
         || w == "posteriormente"
         || w == "anteriormente"
@@ -479,6 +490,7 @@ priv fn is_es_transition_word(w: str) -> bool {
 
 priv fn has_es_transition_phrase(padded_lower: str) -> bool {
     padded_lower.contains(" sin embargo ")
+        || padded_lower.contains(" por eso ")
         || padded_lower.contains(" por lo tanto ")
         || padded_lower.contains(" no obstante ")
         || padded_lower.contains(" por ejemplo ")
@@ -498,6 +510,7 @@ priv fn has_es_transition_phrase(padded_lower: str) -> bool {
         || padded_lower.contains(" por otro lado ")
         || padded_lower.contains(" por otra parte ")
         || padded_lower.contains(" a pesar de ")
+        || padded_lower.contains(" gracias a ")
         || padded_lower.contains(" debido a ")
         || padded_lower.contains(" en primer lugar ")
         || padded_lower.contains(" en segundo lugar ")
@@ -1050,7 +1063,7 @@ pub fn run_readability_checks(doc: HtmlDocument, opts: AuditOptions) -> Vec<Chec
         results.push(make_check(
             "readability-transition-words",
             Category.Readability,
-            Severity.Error,
+            Severity.Warning,
             "Very few transition words",
             "Only $trans_pct% of sentences ($transition_sentences/$total_sentences) contain transition words (target >= 30%).",
             "Use transition words in at least 30% of sentences to guide readers between ideas.",
