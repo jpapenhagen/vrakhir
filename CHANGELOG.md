@@ -2,6 +2,13 @@
 
 All notable changes to `vrakhir` are documented in this file.
 
+## [v0.2.1] - 2026-12-26
+
+Maintenance release updating the project and release builds to Blood `v0.0.24`.
+
+- **Blood `0.0.24` toolchain upgrade**: Pinned `toolchain: "0.0.24"` in `package.blood`, updated the build requirement in `README.md`, and enabled `BLOOD_TOOLCHAIN_AUTO=1` in the release CI workflow.
+- **Ownership compatibility**: Cloned borrowed `resp.body` in `run_site_command` to satisfy Blood `0.0.24`'s stricter borrowed-view ownership checks.
+
 ## [v0.2.0] - 2026-12-26
 
 A major upgrade driven by technical SEO and AEO feedback, with zero performance regression on local audits (30-page local site audit stays flat at ~1.39 ms).

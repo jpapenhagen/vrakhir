@@ -19,7 +19,7 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 
 `vrakhir` ships as a **~1.6 MB** stripped native binary with zero interpreter or runtime startup overhead.
 
-Measured on 368 to 472 KB pages running all SEO, readability, and AEO checks (`v0.2.0`):
+Measured on 368 to 472 KB pages running all SEO, readability, and AEO checks (`v0.2.1`):
 
 | Target | Wall time | Notes |
 | --- | --- | --- |
