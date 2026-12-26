@@ -17,10 +17,18 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 
 ## Install
 
-Requires Blood (`v0.0.23+`), `curl` (for live URLs), and `sqlite3` (for run history).
+Install a prebuilt native binary (Linux x86_64, Linux arm64, or macOS arm64). Only `curl` and `sqlite3` are needed at runtime (no Blood toolchain required):
 
 ```bash
-blood build -o ~/.local/bin/vrakhir
+curl -fsSL https://raw.githubusercontent.com/sergiotapia/vrakhir/master/install.sh | sh
+```
+
+### Build from source
+
+Requires Blood (`v0.0.23+`), `curl`, and `sqlite3`:
+
+```bash
+blood build --release -o ~/.local/bin/vrakhir
 vrakhir --version
 ```
 

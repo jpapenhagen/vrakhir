@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0); defaults to current ref name"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            blood_cpu: ""
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            blood_cpu: generic
+          - os: macos-15
+            target: macos-arm64
+            blood_cpu: ""
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v sqlite3 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang sqlite3
+          fi
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        env:
+          BLOOD_CPU: ${{ matrix.blood_cpu }}
+        run: |
+          blood --version
+          blood test
+
+      - name: Build release binary
+        env:
+          BLOOD_CPU: ${{ matrix.blood_cpu }}
+        run: |
+          blood build --release -o vrakhir
+          ./vrakhir --version
+
+      - name: Package tarball
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          ARCHIVE="vrakhir-${RELEASE_TAG}-${TARGET}.tar.gz"
+          tar -czf "$ARCHIVE" vrakhir README.md LICENSE
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vrakhir-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum vrakhir-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" vrakhir-*.tar.gz SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" vrakhir-*.tar.gz SHA256SUMS.txt \
+              --title "vrakhir ${RELEASE_TAG}" \
+              --generate-notes
+          fi
