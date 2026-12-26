@@ -17,18 +17,18 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 
 ## Performance
 
-`vrakhir` ships as a **~1.5 MB** stripped native binary with zero interpreter or runtime startup overhead.
+`vrakhir` ships as a **~1.6 MB** stripped native binary with zero interpreter or runtime startup overhead.
 
-Measured on real 366 to 474 KB pages running all 31 SEO, readability, and AEO checks (`v0.1.2`):
+Measured on 368 to 472 KB pages running all 31 SEO, readability, and AEO checks (`v0.1.3`):
 
 | Target | Wall time | Notes |
 | --- | --- | --- |
-| Local HTML file (`--no-save`) | **~0.7 ms** | Includes OS process startup + 424 KB file read; full parse, readability, JSON-LD, and SEO/AEO checks |
-| 30-page local site (`--max-pages 30 --no-save`) | **~7.7 ms** | **~0.26 ms/page** across 12.7 MB of HTML using parallel multi-core auditing |
-| Live `localhost` URL (`--no-save`) | **~27 ms** | Dominated by HTTP response (~22 to 26 ms); `vrakhir` CPU is ~4 ms |
-| Live `localhost` URL (with SQLite history) | **~35 ms** | Adds ~7 ms to record the run and compute diffs in `vrakhir.db` |
+| Local HTML file (`--no-save`) | **~0.58 ms** | Includes ~0.23 ms OS process startup + 424 KB file read; in-process audit is **~0.17 ms** (~0.26 ms with keyphrases) |
+| 30-page local site (`--max-pages 30 --no-save`) | **~4.2 ms** | **~0.14 ms/page** across 12.3 MB of HTML using parallel multi-core auditing (~3.8 ms with PGO) |
+| Live `localhost` URL (`--no-save`) | **~25 ms** | Dominated by HTTP response (~22 to 25 ms); `vrakhir` CPU is under 1 ms |
+| Live `localhost` URL (with SQLite history) | **~32 ms** | Adds ~7 ms to record the run and compute diffs in `vrakhir.db` |
 
-Because a single-page check takes under a millisecond and a 30-page site audit finishes in ~8 ms, you can let your AI agent run `vrakhir` after every edit or save in its tight feedback loop without waiting on the tool.
+Because a single-page check takes ~0.6 ms and a 30-page site audit finishes in ~4 ms, you can let your AI agent run `vrakhir` after every edit or save in its tight feedback loop without waiting on the tool.
 
 ## Install
 
