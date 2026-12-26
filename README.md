@@ -1,18 +1,19 @@
 # vrakhir
 
-**vrakhir** is the tool to hand your AI agent whenever you ask it to do anything you would normally use Yoast for.
+**vrakhir** is the CLI you hand your AI agent whenever you want it to check SEO, readability, or AI search readiness.
 
-It competes directly with Yoast SEO (and Boast and similar plugins) by being built from the ground up for AI agents, without WordPress and without a $118/yr subscription. Give it a file, a URL, stdin, or a whole site folder. It returns exact scores, failing checks, and actionable fixes your agent can apply immediately.
+It replaces Yoast SEO (and similar WordPress plugins) without WordPress and without a $118/yr subscription. Point it at a local HTML file, a live URL, stdin, or an entire site. It gives your agent exact scores, the issues that actually matter, and a concrete `fix:` line for each one.
 
-## Why vrakhir
+## What vrakhir checks
 
-- **Built for AI agents:** Compact output prints only what failed plus a `fix:` line, saving tokens. Switch to `--format json` for structured parsing.
-- **No WordPress, no subscription:** Runs locally as a single fast native binary written in Blood.
-- **Automatic SQLite history:** Every run is saved to `vrakhir.db` right next to the binary. Add `--note` to record why you made a change, and every next run shows the exact score delta and which checks were fixed or regressed.
-- **Yoast Free + Premium checks:** Up to 5 focus keyphrases plus synonyms, title and meta description length and pixel width, URL slug, heading structure, keyword density, image alt coverage, canonicals, `noindex`, Open Graph, Twitter cards, and JSON-LD schema validation.
-- **Readability in English and Spanish:** Flesch Reading Ease (EN) and Fernandez Huerta (ES), sentence and paragraph length, subheading spacing, consecutive sentence starts, transition words, and passive voice.
-- **Answer Engine Optimization (AEO):** Direct-answer readiness, FAQ/HowTo schema, `robots.txt` AI crawler rules (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot), `llms.txt` validation, and `sitemap.xml` checks.
-- **Whole-site audits:** Finds duplicate titles, duplicate meta descriptions, orphan pages, and internal link opportunities across your site.
+- **Search and social previews:** Checks your `<title>` length and pixel width, meta description, canonical URL, `noindex` accidents, mobile `viewport`, `charset`, `hreflang`, and Open Graph / Twitter cards (flagging relative image URLs).
+- **Keywords without robotic stuffing:** Checks up to 5 target keyphrases plus synonyms across your title, URL path, headings, intro, body density, and image alt text. Understands natural phrasing and English/Spanish plurals so normal writing is not penalized.
+- **Structured data:** Validates JSON-LD (`@graph`, `Article`, `FAQPage`, `HowTo`, `BreadcrumbList`, `WebSite`, `Organization`, `Product`, `ItemList`, `RealEstateListing`), catching missing nested fields and relative URLs.
+- **Readability for real prose (EN and ES):** Computes Flesch Reading Ease (English) and Fernandez Huerta (Spanish), sentence and paragraph length, subheading spacing, transition words, and passive voice. Automatically ignores navigation, footers, forms, tables, and clickable card grids so it only grades real writing.
+- **AI search readiness (AEO):** Checks direct-answer structure, `FAQPage`/`HowTo` schema, `robots.txt` rules for 10 major AI crawlers (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot, Applebot-Extended, Bytespider, Meta-ExternalAgent, Amazonbot), `llms.txt` structure and links, XML sitemaps (including `<sitemapindex>`), and Markdown twins (`Accept: text/markdown` or `<link rel="alternate" type="text/markdown">`).
+- **Fast whole-site audits:** Fetches live pages in parallel and flags duplicate titles, duplicate meta descriptions, keyword cannibalization, broken internal links, orphan pages, redirects/redirect chains, and high-signal internal link opportunities.
+- **Built for AI agent context windows:** Compact output sorts errors first, groups repeated per-page site issues with one `fix:` line, and supports `--errors-only`, `--top N`, `--no-link-check`, `--format json`, and `--format markdown`.
+- **Automatic SQLite history and diffs:** Saves every run to `vrakhir.db` next to the binary (override with `--db PATH` or `$VRAKHIR_DB`, or skip with `--no-save`). Attach a `--note` to any run and see score deltas, fixed checks, and regressions on the next run.
 
 ## Install
 
@@ -35,26 +36,26 @@ vrakhir check https://example.com/guide --format json
 # Pipe HTML from stdin and fail CI on errors
 curl -fsSL https://example.com | vrakhir check - --url https://example.com --fail-on error
 
-# Audit a whole site directory or live site (parallel HTTP fetches; compact output groups repeated per-page checks)
+# Audit a whole site directory or live site (parallel HTTP fetches, grouped compact output)
 vrakhir site ./dist --max-pages 50
-vrakhir site https://example.com --max-pages 20 --no-link-check --errors-only --top 10
+vrakhir site https://example.com --max-pages 30 --no-link-check --errors-only --top 10
 vrakhir site https://example.com --max-pages 20 --format markdown
 ```
 
-## History and Impact Tracking
+Run `vrakhir <subcommand> --help` for all options on `check`, `site`, `history`, `diff`, and `note`.
 
-Runs are logged automatically to `vrakhir.db` next to the `vrakhir` binary (override with `--db PATH` or `$VRAKHIR_DB`, or skip with `--no-save`).
+## History and Impact Tracking
 
 ```bash
 # Baseline run with a note
-vrakhir check ./landing.html --note "baseline before rewrite"
+vrakhir check ./landing.html --project mysite --note "baseline before rewrite"
 
 # Re-run after edits to see the score delta and fixed checks
-vrakhir check ./landing.html --note "shortened title and added FAQ schema"
+vrakhir check ./landing.html --project mysite --note "shortened title and added FAQ schema"
 
 # View past runs, compare two runs, or update a note
-vrakhir history ./landing.html
-vrakhir diff ./landing.html
+vrakhir history ./landing.html --project mysite
+vrakhir diff ./landing.html --project mysite
 vrakhir diff 1 2 --format json
 vrakhir note last "verified in production"
 ```
@@ -66,6 +67,7 @@ Drop this into your `AGENTS.md` or system prompt:
 ```text
 For SEO, readability, or AEO work, run `vrakhir`:
 - Before editing: `vrakhir check <file-or-url> --keyphrase "<k1,k2>" --note "baseline"`
+- For a whole-site sweep: `vrakhir site <url-or-dir> --max-pages 30 --top 15`
 - Fix the reported errors and warnings using the `fix:` lines.
 - After editing: `vrakhir check <file-or-url> --keyphrase "<k1,k2>" --note "<what changed>" --fail-on error`
 - Check the printed delta to confirm scores improved with no regressions.
@@ -75,4 +77,4 @@ For SEO, readability, or AEO work, run `vrakhir`:
 
 - `0`: OK
 - `1`: Failed `--fail-on error` or `--fail-on warning`
-- `2`: CLI usage or IO error
+- `2`: CLI usage, HTTP, or IO error
