@@ -521,7 +521,7 @@ pub fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
 
 pub fn help_text() -> str {
     let out = ""
-    out.push("vrakhir 0.1.0 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
+    out.push("vrakhir 0.1.1 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
     out.push("USAGE:\n")
     out.push("  vrakhir check <file|url|-> [options]\n")
     out.push("  vrakhir site <base-url|dir> [options]\n")
@@ -1386,7 +1386,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
             0
         },
         CliCommand.Version => {
-            write_stdout("vrakhir 0.1.0\n")
+            write_stdout("vrakhir 0.1.1\n")
             0
         },
         CliCommand.Check(cfg) => run_check_command(cfg),
