@@ -832,3 +832,54 @@ test "JSON-LD reports non-object @graph elements as schema errors" {
     assert c.severity == "error"
     assert c.detail.contains("@graph[1] is not a JSON object")
 }
+
+test "EN/ES plural stem normalization matches singular and plural keyphrases" {
+    let filler = seo_repeat_sentence(
+        "Compara requisitos bancarios, plazos mensuales y comisiones transparentes antes de elegir tu plan financiero ideal.",
+        22,
+    )
+    let html = """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <title>Guía de crédito de vivienda y tasas vigentes 2026</title>
+    <meta name="description" content="Compara el crédito de vivienda con tasas fijas y requisitos claros para familias en distintas ciudades.">
+    <link rel="canonical" href="https://example.com/credito-de-vivienda">
+</head>
+<body>
+    <h1>Crédito de vivienda paso a paso</h1>
+    <p>Solicitar un crédito de vivienda requiere revisar ingresos y capacidad de ahorro mensual.</p>
+    <h2>Cómo elegir tu crédito de vivienda</h2>
+    <p>${filler}</p>
+    <p>También revisá las opciones de alquiler para comparar el costo mensual en cada ciudad.</p>
+    <img src="/chart.png" alt="Comparativa de crédito de vivienda por plazo">
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/credito-de-vivienda")
+    let opts = AuditOptions {
+        url: "https://example.com/credito-de-vivienda",
+        keyphrases: ["créditos de vivienda", "alquileres en ciudades"],
+        synonyms: [],
+        lang: "es",
+    }
+    let checks = run_seo_checks(doc, opts)
+    let ids: Vec<str> = [
+        "seo-title-keyphrase",
+        "seo-meta-description-keyphrase",
+        "seo-url-keyphrase",
+        "seo-h1-keyphrase",
+        "seo-subheading-keyphrase",
+        "seo-keyphrase-intro",
+        "seo-keyphrase-density",
+        "seo-secondary-keyphrases",
+        "seo-image-alt-keyphrase",
+    ]
+    for id in ids {
+        let .Some(c) = seo_find_check(checks, id) else {
+            assert false
+            return
+        }
+        assert c.severity == "good"
+    }
+}

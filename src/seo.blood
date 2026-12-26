@@ -185,13 +185,54 @@ priv fn extract_content_words(phrase: str) -> Vec<str> {
     out
 }
 
+priv fn stem_token(w: str) -> str {
+    let n = w.len()
+    if n < 4 {
+        return w.clone()
+    }
+    if n >= 5 && w.ends_with("ies") {
+        return "${w[0..(n - 3)]}y"
+    }
+    if n >= 5 && w.ends_with("ces") {
+        return "${w[0..(n - 3)]}z"
+    }
+    if n >= 5 && w.ends_with("es") {
+        let prev = w.byte(n - 3)
+        if prev == 100 || prev == 108 || prev == 110 || prev == 114 || prev == 120 || prev == 122 || prev == 104 || prev == 115 {
+            return w[0..(n - 2)].clone()
+        }
+        return w[0..(n - 1)].clone()
+    }
+    if w.ends_with("s") && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") {
+        return w[0..(n - 1)].clone()
+    }
+    w.clone()
+}
+
+priv fn extract_stemmed_content_words(phrase: str) -> Vec<str> {
+    let raw = extract_content_words(phrase)
+    let out: Vec<str> = []
+    for w in raw {
+        let s = stem_token(w)
+        if !s.is_empty() && !out.contains(s) {
+            out.push(move s)
+        }
+    }
+    out
+}
+
 priv fn text_contains_all_content_words(text_norm: str, phrase: str) -> bool {
-    let content_words = extract_content_words(phrase)
+    let content_words = extract_stemmed_content_words(phrase)
     if content_words.is_empty() || text_norm.is_empty() {
         return false
     }
+    let text_words = split_non_empty_words(text_norm)
+    let stemmed_text: Vec<str> = []
+    for tw in text_words {
+        stemmed_text.push(stem_token(tw))
+    }
     for w in content_words {
-        if count_phrase_occurrences(text_norm, w) == 0 {
+        if !stemmed_text.contains(w) {
             return false
         }
     }
@@ -199,15 +240,25 @@ priv fn text_contains_all_content_words(text_norm: str, phrase: str) -> bool {
 }
 
 priv fn earliest_content_word_pos(text_norm: str, phrase: str) -> u64 {
-    let content_words = extract_content_words(phrase)
-    let best = text_norm.len()
-    for w in content_words {
-        let p = text_norm.find(w) catch { NotFound { .. } => text_norm.len() }
-        if p < best {
-            best = p
+    let content_words = extract_stemmed_content_words(phrase)
+    let n = text_norm.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && text_norm.byte(i) == 32 {
+            i += 1
+        }
+        let start = i
+        while i < n && text_norm.byte(i) != 32 {
+            i += 1
+        }
+        if i > start {
+            let tok = text_norm[start..i].clone()
+            if content_words.contains(stem_token(tok)) {
+                return start
+            }
         }
     }
-    best
+    n
 }
 
 priv fn split_non_empty_words(norm: str) -> Vec<str> {
@@ -224,12 +275,26 @@ priv fn split_non_empty_words(norm: str) -> Vec<str> {
 }
 
 priv fn count_windowed_content_occurrences(body_norm: str, phrase: str) -> u64 {
-    let cwords = extract_content_words(phrase)
-    if cwords.len() < 2 || body_norm.is_empty() {
+    let cwords = extract_stemmed_content_words(phrase)
+    if cwords.is_empty() || body_norm.is_empty() {
         return 0
     }
-    let words = split_non_empty_words(body_norm)
+    let raw_words = split_non_empty_words(body_norm)
+    let words: Vec<str> = []
+    for rw in raw_words {
+        words.push(stem_token(rw))
+    }
     let n = words.len()
+    if cwords.len() == 1 {
+        let single_hits: u64 = 0
+        let target = cwords[0].clone()
+        for w in words {
+            if w == target {
+                single_hits += 1
+            }
+        }
+        return single_hits
+    }
     if n < cwords.len() {
         return 0
     }
