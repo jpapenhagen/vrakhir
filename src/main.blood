@@ -634,8 +634,9 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
         lang: detected_lang.clone(),
     }
 
+    let wc = count_words(doc.body_text)
     let checks: Vec<CheckResult> = Vec.with_capacity(40)
-    let seo_checks = run_seo_checks(doc, effective_opts)
+    let seo_checks = run_seo_checks_with_word_count(doc, effective_opts, wc)
     append_checks(mut seo_checks, mut checks)
     let read_checks = run_readability_checks(doc, effective_opts)
     append_checks(mut read_checks, mut checks)
@@ -646,7 +647,7 @@ pub fn audit_html_document(target: str, html: str, opts: AuditOptions) -> AuditR
     AuditReport {
         target: target.clone(),
         lang: detected_lang,
-        word_count: count_words(doc.body_text),
+        word_count: wc,
         score: score,
         checks: checks,
     }
@@ -729,11 +730,42 @@ priv struct SitePageInput {
     check_label: str,
 }
 
+priv struct SiteFileTask {
+    file_path: str,
+    page_url: str,
+    check_label: str,
+}
+
 priv struct SitePageAuditResult {
+    error: str,
     lang: str,
     word_count: u64,
     checks: Vec<CheckResult>,
     summary: SitePageSummary,
+    prominent_terms: Vec<str>,
+    resolved_links: Vec<str>,
+}
+
+priv fn extract_resolved_internal_links(doc: HtmlDocument, src_path: str) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(32)
+    let seen_raw: Set<str> = Set.new()
+    let seen_resolved: Set<str> = Set.new()
+    for link in doc.links {
+        if link.is_external || is_non_navigational_href(link.href) {
+            continue
+        }
+        if seen_raw.contains(link.href) {
+            continue
+        }
+        seen_raw.insert(link.href.clone())
+        let target = resolve_site_path(src_path, link.href)
+        if target.is_empty() || target == src_path || seen_resolved.contains(target) {
+            continue
+        }
+        seen_resolved.insert(target.clone())
+        out.push(move target)
+    }
+    out
 }
 
 priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
@@ -752,32 +784,87 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         synonyms: [],
         lang: plang.clone(),
     }
+    let wc = count_words(doc.body_text)
     let page_checks: Vec<CheckResult> = Vec.with_capacity(32)
-    let seo_checks = run_seo_checks(doc, eff)
+    let seo_checks = run_seo_checks_with_word_count(doc, eff, wc)
     prefix_page_checks_move(input.check_label, mut seo_checks, mut page_checks)
     let read_checks = run_readability_checks(doc, eff)
     prefix_page_checks_move(input.check_label, mut read_checks, mut page_checks)
     let aeo_checks = run_page_aeo_checks(doc)
     prefix_page_checks_move(input.check_label, mut aeo_checks, mut page_checks)
 
-    let wc = count_words(doc.body_text)
+    let prominent_terms = extract_prominent_terms(doc.title, doc.body_text)
+    let src_path = normalize_site_path(input.page_url)
+    let resolved_links = extract_resolved_internal_links(doc, src_path)
     let h1 = extract_first_h1(doc)
-    let internal_links = extract_internal_links(doc)
     let summary = SitePageSummary {
         url: input.page_url.clone(),
         title: std.mem.replace(mut doc.title, ""),
         h1: move h1,
         meta_description: std.mem.replace(mut doc.meta_description, ""),
-        internal_links: move internal_links,
-        body_text: std.mem.replace(mut doc.body_text, ""),
+        internal_links: [],
+        body_text: "",
         word_count: wc,
     }
     SitePageAuditResult {
+        error: "",
         lang: move plang,
         word_count: wc,
         checks: move page_checks,
         summary: move summary,
+        prominent_terms: move prominent_terms,
+        resolved_links: move resolved_links,
     }
+}
+
+priv fn audit_site_file_pure(task: SiteFileTask) -> SitePageAuditResult needs { std.sys.Fs } {
+    let html = std.sys.Fs.read_text(task.file_path) catch {
+        std.sys.IoError { .. } => {
+            return SitePageAuditResult {
+                error: "vrakhir error: failed to read ${task.file_path}",
+                lang: "",
+                word_count: 0,
+                checks: [],
+                summary: SitePageSummary {
+                    url: "",
+                    title: "",
+                    h1: "",
+                    meta_description: "",
+                    internal_links: [],
+                    body_text: "",
+                    word_count: 0,
+                },
+                prominent_terms: [],
+                resolved_links: [],
+            }
+        },
+        std.Malformed { .. } => {
+            return SitePageAuditResult {
+                error: "vrakhir error: invalid UTF-8 in ${task.file_path}",
+                lang: "",
+                word_count: 0,
+                checks: [],
+                summary: SitePageSummary {
+                    url: "",
+                    title: "",
+                    h1: "",
+                    meta_description: "",
+                    internal_links: [],
+                    body_text: "",
+                    word_count: 0,
+                },
+                prominent_terms: [],
+                resolved_links: [],
+            }
+        },
+    }
+    let page_input = SitePageInput {
+        html: move html,
+        base_url: "",
+        page_url: task.page_url.clone(),
+        check_label: task.check_label.clone(),
+    }
+    audit_site_page_pure(page_input)
 }
 
 priv fn audit_site_page(
@@ -786,6 +873,8 @@ priv fn audit_site_page(
     mut lang_set: bool,
     mut total_words: u64,
     mut all_checks: Vec<CheckResult>,
+    mut page_terms: Vec<Vec<str>>,
+    mut resolved_links: Vec<Vec<str>>,
 ) -> SitePageSummary {
     let res = audit_site_page_pure(input)
     if !lang_set {
@@ -794,6 +883,8 @@ priv fn audit_site_page(
     }
     total_words += res.word_count
     append_checks(mut res.checks, mut all_checks)
+    page_terms.push(std.mem.replace(mut res.prominent_terms, []))
+    resolved_links.push(std.mem.replace(mut res.resolved_links, []))
     res.summary
 }
 
@@ -804,6 +895,8 @@ priv fn merge_site_audit_results(
     mut total_words: u64,
     mut all_checks: Vec<CheckResult>,
     mut summaries: Vec<SitePageSummary>,
+    mut page_terms: Vec<Vec<str>>,
+    mut resolved_links: Vec<Vec<str>>,
 ) {
     let n = results.len()
     for i in 0..n {
@@ -813,6 +906,8 @@ priv fn merge_site_audit_results(
         }
         total_words += results[i].word_count
         append_checks(mut results[i].checks, mut all_checks)
+        page_terms.push(std.mem.replace(mut results[i].prominent_terms, []))
+        resolved_links.push(std.mem.replace(mut results[i].resolved_links, []))
         let empty_summary = SitePageSummary {
             url: "",
             title: "",
@@ -845,7 +940,11 @@ priv fn extract_internal_links(doc: HtmlDocument) -> Vec<str> {
     out
 }
 
-priv fn check_site_broken_links_http(base_url: str, summaries: Vec<SitePageSummary>) -> CheckResult needs { std.sys.Process } {
+priv fn check_site_broken_links_http(
+    base_url: str,
+    summaries: Vec<SitePageSummary>,
+    resolved_links: Vec<Vec<str>>,
+) -> CheckResult needs { std.sys.Process } {
     let audited: Set<str> = Set.new()
     for s in summaries {
         audited.insert(normalize_site_path(s.url))
@@ -854,16 +953,15 @@ priv fn check_site_broken_links_http(base_url: str, summaries: Vec<SitePageSumma
     let probe_urls: Vec<str> = []
     let probe_sources: Vec<str> = []
     let probe_targets: Vec<str> = []
-    for s in summaries {
+    let scount = summaries.len()
+    for i in 0..scount {
         if probe_urls.len() >= 20 {
             break
         }
-        let src_path = normalize_site_path(s.url)
-        for raw_link in s.internal_links {
+        for target_path in resolved_links[i] {
             if probe_urls.len() >= 20 {
                 break
             }
-            let target_path = resolve_site_path(src_path, raw_link)
             if target_path.is_empty() || audited.contains(target_path) || probed.contains(target_path) {
                 continue
             }
@@ -873,8 +971,8 @@ priv fn check_site_broken_links_http(base_url: str, summaries: Vec<SitePageSumma
             }
             probed.insert(target_path.clone())
             probe_urls.push(move probe_url)
-            probe_sources.push(s.url.clone())
-            probe_targets.push(move target_path)
+            probe_sources.push(summaries[i].url.clone())
+            probe_targets.push(target_path.clone())
         }
     }
     let statuses = probe_http_statuses_batch(probe_urls)
@@ -934,6 +1032,26 @@ priv fn fs_target_exists(root_dir: str, target_path: str) -> bool needs { std.sy
 }
 
 priv fn check_site_broken_links_dir(root_dir: str, summaries: Vec<SitePageSummary>) -> CheckResult needs { std.sys.Fs } {
+    let resolved: Vec<Vec<str>> = Vec.with_capacity(summaries.len())
+    for s in summaries {
+        let src_path = normalize_site_path(s.url)
+        let links: Vec<str> = []
+        for raw_link in s.internal_links {
+            let t = resolve_site_path(src_path, raw_link)
+            if !t.is_empty() {
+                links.push(move t)
+            }
+        }
+        resolved.push(move links)
+    }
+    check_site_broken_links_dir_resolved(root_dir, summaries, resolved)
+}
+
+priv fn check_site_broken_links_dir_resolved(
+    root_dir: str,
+    summaries: Vec<SitePageSummary>,
+    resolved_links: Vec<Vec<str>>,
+) -> CheckResult needs { std.sys.Fs } {
     let audited: Set<str> = Set.new()
     for s in summaries {
         audited.insert(normalize_site_path(s.url))
@@ -941,17 +1059,16 @@ priv fn check_site_broken_links_dir(root_dir: str, summaries: Vec<SitePageSummar
     let checked_targets: Set<str> = Set.new()
     let broken: Vec<str> = []
     let checked: u64 = 0
-    for s in summaries {
-        let src_path = normalize_site_path(s.url)
-        for raw_link in s.internal_links {
-            let target_path = resolve_site_path(src_path, raw_link)
+    let scount = summaries.len()
+    for i in 0..scount {
+        for target_path in resolved_links[i] {
             if target_path.is_empty() || audited.contains(target_path) || checked_targets.contains(target_path) {
                 continue
             }
             checked_targets.insert(target_path.clone())
             checked += 1
             if !fs_target_exists(root_dir, target_path) {
-                broken.push("${s.url} -> $target_path (missing file)")
+                broken.push("${summaries[i].url} -> $target_path (missing file)")
             }
         }
     }
@@ -1103,6 +1220,8 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
 priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     let all_checks: Vec<CheckResult> = []
     let summaries: Vec<SitePageSummary> = []
+    let page_terms: Vec<Vec<str>> = []
+    let resolved_links: Vec<Vec<str>> = []
     let total_words: u64 = 0
     let detected_lang = "en"
     let lang_set = false
@@ -1219,6 +1338,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 mut lang_set,
                 mut total_words,
                 mut all_checks,
+                mut page_terms,
+                mut resolved_links,
             )
             summaries.push(move summary)
         }
@@ -1285,29 +1406,26 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
 
         all_checks.reserve(files.len() * 32)
         summaries.reserve(files.len())
+        page_terms.reserve(files.len())
+        resolved_links.reserve(files.len())
         if files.len() >= 4 {
-            let inputs: Vec<SitePageInput> = Vec.with_capacity(files.len())
+            let tasks: Vec<SiteFileTask> = Vec.with_capacity(files.len())
             for file_path in files {
-                let html = std.sys.Fs.read_text(file_path) catch {
-                    std.sys.IoError { .. } => {
-                        std.sys.Stdio.eprintln("vrakhir error: failed to read $file_path")
-                        return 2
-                    },
-                    std.Malformed { .. } => {
-                        std.sys.Stdio.eprintln("vrakhir error: invalid UTF-8 in $file_path")
-                        return 2
-                    },
-                }
                 let rel = std.path.relative(cfg.target, file_path)
                 let page_url = if rel.starts_with("/") { rel.clone() } else { "/$rel" }
-                inputs.push(SitePageInput {
-                    html: move html,
-                    base_url: "",
+                tasks.push(SiteFileTask {
+                    file_path: file_path.clone(),
                     page_url: move page_url,
                     check_label: move rel,
                 })
             }
-            let results = std.tasks.par_map(inputs, { inp => audit_site_page_pure(inp) })
+            let results = std.tasks.par_map(tasks, { task => audit_site_file_pure(task) })
+            for i in 0..results.len() {
+                if !results[i].error.is_empty() {
+                    std.sys.Stdio.eprintln(results[i].error)
+                    return 2
+                }
+            }
             merge_site_audit_results(
                 mut results,
                 mut detected_lang,
@@ -1315,6 +1433,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 mut total_words,
                 mut all_checks,
                 mut summaries,
+                mut page_terms,
+                mut resolved_links,
             )
         } else {
             for file_path in files {
@@ -1342,19 +1462,21 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     mut lang_set,
                     mut total_words,
                     mut all_checks,
+                    mut page_terms,
+                    mut resolved_links,
                 )
                 summaries.push(move summary)
             }
         }
     }
 
-    let site_checks = run_site_seo_checks(summaries)
+    let site_checks = run_site_seo_checks_precomputed(summaries, page_terms, resolved_links)
     append_checks(mut site_checks, mut all_checks)
     if !summaries.is_empty() && !cfg.no_link_check {
         let broken_check = if is_http_url(cfg.target) {
-            check_site_broken_links_http(cfg.target, summaries)
+            check_site_broken_links_http(cfg.target, summaries, resolved_links)
         } else {
-            check_site_broken_links_dir(cfg.target, summaries)
+            check_site_broken_links_dir_resolved(cfg.target, summaries, resolved_links)
         }
         all_checks.push(move broken_check)
     }
@@ -1444,13 +1566,7 @@ priv fn run_note_command(cfg: NoteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     }
 }
 
-pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
-    let cmd = parse_cli_args(args) catch {
-        CliError { message } => {
-            std.sys.Stdio.eprintln("vrakhir error: $message")
-            return 2
-        },
-    }
+priv fn dispatch_non_site_command(cmd: CliCommand) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
     match cmd {
         CliCommand.Help => {
             write_stdout(help_text())
@@ -1465,15 +1581,41 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
             0
         },
         CliCommand.Check(cfg) => run_check_command(cfg),
-        CliCommand.Site(cfg) => run_site_command(cfg),
         CliCommand.History(cfg) => run_history_command(cfg),
         CliCommand.Diff(cfg) => run_diff_command(cfg),
         CliCommand.Note(cfg) => run_note_command(cfg),
+        CliCommand.Site(_) => 2,
+    }
+}
+
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    let cmd = parse_cli_args(args) catch {
+        CliError { message } => {
+            std.sys.Stdio.eprintln("vrakhir error: $message")
+            return 2
+        },
+    }
+    match cmd {
+        CliCommand.Site(cfg) => run_site_command(cfg),
+        _ => dispatch_non_site_command(cmd),
     }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        run_cli(std.os.args())
+    provide { std.sys.Host } {
+        let cmd = parse_cli_args(std.os.args()) catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("vrakhir error: $message")
+                return 2
+            },
+        }
+        match cmd {
+            CliCommand.Site(cfg) => {
+                provide { std.tasks.PoolTasks } {
+                    run_site_command(cfg)
+                }
+            },
+            _ => dispatch_non_site_command(cmd),
+        }
     }
 }
