@@ -618,7 +618,7 @@ pub fn parse_cli_args(args: Vec<str>) -> CliCommand fails { CliError } {
 
 pub fn help_text() -> str {
     let out = ""
-    out.push("vrakhir 0.2.3 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
+    out.push("vrakhir 0.2.4 - SEO, Readability & AEO checker CLI (EN/ES)\n\n")
     out.push("USAGE:\n")
     out.push("  vrakhir check <file|url|-> [options]\n")
     out.push("  vrakhir site <base-url|dir> [options]\n")
@@ -2187,7 +2187,7 @@ priv fn dispatch_non_site_command(cmd: CliCommand) -> u8 needs { std.sys.Fs, std
             0
         },
         CliCommand.Version => {
-            write_stdout("vrakhir 0.2.3\n")
+            write_stdout("vrakhir 0.2.4\n")
             0
         },
         CliCommand.Check(cfg) => run_check_command(cfg),

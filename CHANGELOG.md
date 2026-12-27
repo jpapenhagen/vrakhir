@@ -2,6 +2,11 @@
 
 All notable changes to `vrakhir` are documented in this file.
 
+## [v0.2.4] - 2026-12-27
+
+- **Local business AI-answer checks (`--location`/`--town`, `--service`, `aeo-local-title`, `aeo-local-basics`)**: Added optional `--location` (alias `--town`) and `--service` flags on `check` and `site` so AI agents can pass a business's town(s) and core service(s) for sub-millisecond deterministic checks. Emits plain warnings when `<title>` is missing the town or service (handling EN/ES accents, natural phrasing, multi-town lists, and stripping trailing 2-letter state qualifiers like `TX` in `"Austin, TX"`), plus checks H1/intro presence, `LocalBusiness` JSON-LD, and phone contact (`tel:` link or schema `telephone`). Also infers the town zero-config when `LocalBusiness` JSON-LD already declares `addressLocality` or `areaServed`, and skips utility/legal pages (`/privacy-policy`, `/terms`, `/404`, etc.) during whole-site sweeps.
+- **Upgraded `LocalBusiness` JSON-LD validation**: Separated `LocalBusiness` and ~45 common Schema.org subtypes (`Plumber`, `Dentist`, `Restaurant`, `Attorney`, `Electrician`, `HVACBusiness`, `AutoRepair`, etc.) from `Organization`, validating `name`, `address` + nested `address.addressLocality`, `telephone`/`contactPoint`, and `url`.
+
 ## [v0.2.3] - 2026-12-26
 
 - **Live `llms.txt` link resolution (`aeo-llms-links-health`)**: `vrakhir site` now checks that pages listed in `/llms.txt` (up to 50 unique URLs, including relative paths) actually resolve with HTTP 200. Reuses already-crawled responses from the site audit and batch-probes remaining links in the existing parallel `curl --parallel` pass, flagging non-200 or unreachable URLs as errors and redirecting URLs as warnings (skipped with `--no-link-check`).
