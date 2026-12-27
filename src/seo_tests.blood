@@ -65,6 +65,8 @@ test "run_seo_checks passes on a well-optimized English page" {
         keyphrases: ["specialty coffee brewing", "burr grinder", "water ratio"],
         synonyms: ["pour over coffee"],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
     let score = score_checks(checks)
@@ -122,6 +124,8 @@ test "run_seo_checks catches critical SEO errors and warnings on broken page" {
         keyphrases: ["solar panels"],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
     let score = score_checks(checks)
@@ -218,6 +222,8 @@ test "run_seo_checks supports Spanish diacritics, synonyms, and density bounds" 
         keyphrases: ["hipoteca residencial"],
         synonyms: ["prestamo hipotecario"],
         lang: "es",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
 
@@ -276,6 +282,8 @@ test "run_seo_checks flags wide title pixel width, late keyphrase, and keyword s
         keyphrases: ["best widgets"],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
 
@@ -492,6 +500,8 @@ test "seo-url-keyphrase matches across full URL path ignoring stopwords" {
         keyphrases: ["apartment for sale in miami"],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
     let .Some(c) = seo_find_check(checks, "seo-url-keyphrase") else {
@@ -508,6 +518,8 @@ test "seo-url-keyphrase matches across full URL path ignoring stopwords" {
         keyphrases: ["casa en venta en valencia"],
         synonyms: [],
         lang: "es",
+        locations: [],
+        services: [],
     }
     let es_checks = run_seo_checks(es_doc, es_opts)
     let .Some(es_c) = seo_find_check(es_checks, "seo-url-keyphrase") else {
@@ -523,6 +535,8 @@ test "seo-url-keyphrase matches across full URL path ignoring stopwords" {
         keyphrases: ["apartment for sale in miami"],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let miss_checks = run_seo_checks(doc, miss_opts)
     let .Some(miss_c) = seo_find_check(miss_checks, "seo-url-keyphrase") else {
@@ -561,6 +575,8 @@ test "natural content-word keyphrase matching works across title, meta, headings
         keyphrases: ["apartment for sale in miami"],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
 
@@ -867,6 +883,8 @@ test "EN/ES plural stem normalization matches singular and plural keyphrases" {
         keyphrases: ["créditos de vivienda", "alquileres en ciudades"],
         synonyms: [],
         lang: "es",
+        locations: [],
+        services: [],
     }
     let checks = run_seo_checks(doc, opts)
     let ids: Vec<str> = [
@@ -1317,4 +1335,217 @@ test "seo-schema-content-mismatch stays silent when no relevant JSON-LD exists o
 """
     let empty_body_doc = parse_document(empty_body_html, "https://example.com/empty")
     assert seo_find_check(run_seo_checks(empty_body_doc, default_audit_options()), "seo-schema-content-mismatch") is .None
+}
+
+test "aeo-local-title warns on missing town or service and passes when present" {
+    let opts = AuditOptions {
+        url: "https://example.com/",
+        keyphrases: [],
+        synonyms: [],
+        lang: "en",
+        locations: ["Austin", "Round Rock"],
+        services: ["emergency plumbing", "water heater repair"],
+    }
+
+    // Missing both town and service
+    let miss_both_html = "<html lang=\"en\"><head><title>Joe's Home Services | Welcome</title></head><body><h1>Welcome</h1><p>Quality work.</p></body></html>"
+    let miss_both = run_seo_checks(parse_document(miss_both_html, "https://example.com/"), opts)
+    let .Some(c1) = seo_find_check(miss_both, "aeo-local-title") else {
+        assert false
+        return
+    }
+    assert c1.category == "aeo"
+    assert c1.severity == "warning"
+    assert c1.title.contains("missing town and service")
+    assert c1.fix.contains("Austin")
+    assert c1.fix.contains("emergency plumbing")
+
+    // Missing town only (also checks word-boundary: "exhausting" must not match "Austin")
+    let miss_town_html = "<html lang=\"en\"><head><title>24/7 Emergency Plumbing Without Exhausting Delays</title></head><body><h1>Emergency Plumbing</h1><p>Fast service.</p></body></html>"
+    let miss_town = run_seo_checks(parse_document(miss_town_html, "https://example.com/"), opts)
+    let .Some(c2) = seo_find_check(miss_town, "aeo-local-title") else {
+        assert false
+        return
+    }
+    assert c2.severity == "warning"
+    assert c2.title.contains("missing town")
+
+    // Missing service only
+    let miss_svc_html = "<html lang=\"en\"><head><title>Joe's Family Company in Austin, TX</title></head><body><h1>Joe's in Austin</h1><p>Trusted locally.</p></body></html>"
+    let miss_svc = run_seo_checks(parse_document(miss_svc_html, "https://example.com/"), opts)
+    let .Some(c3) = seo_find_check(miss_svc, "aeo-local-title") else {
+        assert false
+        return
+    }
+    assert c3.severity == "warning"
+    assert c3.title.contains("missing service")
+
+    // Both present (second location + second service with natural phrasing)
+    let good_html = "<html lang=\"en\"><head><title>Fast Water Heater Repairs in Round Rock | Joe's</title></head><body><h1>Water Heater Repair in Round Rock</h1><p>Same-day service.</p></body></html>"
+    let good_res = run_seo_checks(parse_document(good_html, "https://example.com/"), opts)
+    let .Some(c4) = seo_find_check(good_res, "aeo-local-title") else {
+        assert false
+        return
+    }
+    assert c4.severity == "good"
+
+    // Spanish accents folded cleanly
+    let es_opts = AuditOptions {
+        url: "https://example.com/es",
+        keyphrases: [],
+        synonyms: [],
+        lang: "es",
+        locations: ["Medellín"],
+        services: ["plomería"],
+    }
+    let es_html = "<html lang=\"es\"><head><title>Servicio de Plomeria 24 Horas en Medellin</title></head><body><h1>Plomería en Medellín</h1><p>Atención rápida.</p></body></html>"
+    let es_res = run_seo_checks(parse_document(es_html, "https://example.com/es"), es_opts)
+    let .Some(c5) = seo_find_check(es_res, "aeo-local-title") else {
+        assert false
+        return
+    }
+    assert c5.severity == "good"
+}
+
+test "aeo-local-basics checks H1/intro, LocalBusiness JSON-LD, and phone contact" {
+    let opts = AuditOptions {
+        url: "https://example.com/",
+        keyphrases: [],
+        synonyms: [],
+        lang: "en",
+        locations: ["Austin"],
+        services: ["emergency plumbing"],
+    }
+
+    // Missing all basics
+    let bare_html = "<html lang=\"en\"><head><title>Emergency Plumbing in Austin</title></head><body><h1>Welcome</h1><p>We help homeowners.</p></body></html>"
+    let bare_res = run_seo_checks(parse_document(bare_html, "https://example.com/"), opts)
+    let .Some(b1) = seo_find_check(bare_res, "aeo-local-basics") else {
+        assert false
+        return
+    }
+    assert b1.category == "aeo"
+    assert b1.severity == "warning"
+    assert b1.detail.contains("town (Austin)")
+    assert b1.detail.contains("service (emergency plumbing)")
+    assert b1.detail.contains("LocalBusiness JSON-LD")
+    assert b1.detail.contains("phone contact")
+
+    // All basics present (Plumber subtype + tel: link + H1/intro)
+    let full_html = """
+<html lang="en">
+<head>
+    <title>Emergency Plumbing in Austin, TX | Joe's Plumbing</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "Plumber",
+        "name": "Joe's Plumbing",
+        "url": "https://example.com/",
+        "telephone": "+1-512-555-0199",
+        "address": {
+            "@type": "PostalAddress",
+            "streetAddress": "100 Congress Ave",
+            "addressLocality": "Austin",
+            "addressRegion": "TX"
+        }
+    }
+    </script>
+</head>
+<body>
+    <h1>24/7 Emergency Plumbing in Austin</h1>
+    <p>Call Joe's Plumbing for fast leak repair in Austin.</p>
+    <a href="tel:+15125550199">(512) 555-0199</a>
+</body>
+</html>
+"""
+    let full_res = run_seo_checks(parse_document(full_html, "https://example.com/"), opts)
+    let .Some(b2) = seo_find_check(full_res, "aeo-local-basics") else {
+        assert false
+        return
+    }
+    assert b2.severity == "good"
+    let .Some(sf) = seo_find_check(full_res, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert sf.severity == "good"
+}
+
+test "aeo-local-title infers town zero-config from LocalBusiness JSON-LD and validates LocalBusiness fields" {
+    // No --location flag, but Dentist JSON-LD declares addressLocality: "Denver"
+    let miss_html = """
+<html lang="en">
+<head>
+    <title>Bright Smiles Family Dental Care</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "Dentist",
+        "name": "Bright Smiles Dental",
+        "url": "https://example.com/",
+        "telephone": "+1-303-555-0123",
+        "address": {
+            "@type": "PostalAddress",
+            "addressLocality": "Denver",
+            "addressRegion": "CO"
+        }
+    }
+    </script>
+</head>
+<body><h1>Bright Smiles</h1><p>Serving Denver families.</p></body>
+</html>
+"""
+    let miss_res = run_seo_checks(parse_document(miss_html, "https://example.com/"), default_audit_options())
+    let .Some(lt1) = seo_find_check(miss_res, "aeo-local-title") else {
+        assert false
+        return
+    }
+    assert lt1.severity == "warning"
+    assert lt1.detail.contains("Denver")
+    assert lt1.detail.contains("LocalBusiness JSON-LD")
+    // Zero-config should not emit aeo-local-basics without explicit flags
+    assert seo_find_check(miss_res, "aeo-local-basics") is .None
+
+    // Incomplete LocalBusiness schema missing address.addressLocality and telephone
+    let bad_schema_html = """
+<html lang="en">
+<head>
+    <title>Joe's Bistro</title>
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "Restaurant",
+        "name": "Joe's Bistro",
+        "url": "https://example.com/",
+        "address": {
+            "@type": "PostalAddress",
+            "streetAddress": "42 Main St"
+        }
+    }
+    </script>
+</head>
+<body><h1>Joe's Bistro</h1><p>Fresh food daily.</p></body>
+</html>
+"""
+    let bad_res = run_seo_checks(parse_document(bad_schema_html, "https://example.com/"), default_audit_options())
+    let .Some(sf) = seo_find_check(bad_res, "seo-schema-fields") else {
+        assert false
+        return
+    }
+    assert sf.severity == "warning"
+    assert sf.detail.contains("address.addressLocality")
+    assert sf.detail.contains("telephone")
+}
+
+test "is_utility_local_path skips legal and utility slugs for local site audits" {
+    assert is_utility_local_path("/privacy-policy")
+    assert is_utility_local_path("/privacy.html")
+    assert is_utility_local_path("https://example.com/terms-of-service/")
+    assert is_utility_local_path("/aviso-legal")
+    assert is_utility_local_path("/404.html")
+    assert !is_utility_local_path("/")
+    assert !is_utility_local_path("/index.html")
+    assert !is_utility_local_path("/emergency-plumbing")
+    assert !is_utility_local_path("/services/water-heater-repair.html")
 }

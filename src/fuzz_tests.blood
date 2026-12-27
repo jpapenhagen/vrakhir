@@ -313,6 +313,8 @@ test "fuzz end-to-end audit pipeline invariants" (seed: u64, mut t: std.Tape) {
         keyphrases: keyphrases,
         synonyms: synonyms,
         lang: fuzz_lang(mut t),
+        locations: [],
+        services: [],
     }
 
     let detected_lang = detect_language(doc, opts)

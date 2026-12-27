@@ -95,6 +95,8 @@ pub struct AuditOptions {
     pub keyphrases: Vec<str>,
     pub synonyms: Vec<str>,
     pub lang: str,
+    pub locations: Vec<str>,
+    pub services: Vec<str>,
 }
 
 @derive(std.Json)
@@ -191,6 +193,8 @@ pub fn default_audit_options() -> AuditOptions {
         keyphrases: [],
         synonyms: [],
         lang: "auto",
+        locations: [],
+        services: [],
     }
 }
 

@@ -17,10 +17,10 @@ test "detect_language honors opts.lang, doc.lang, and text heuristics" {
     assert detect_language(en_doc, auto_opts) == "en"
     assert detect_language(es_doc, auto_opts) == "es"
 
-    let force_es = AuditOptions { url: "", keyphrases: [], synonyms: [], lang: "es" }
+    let force_es = AuditOptions { url: "", keyphrases: [], synonyms: [], lang: "es", locations: [], services: [] }
     assert detect_language(en_doc, force_es) == "es"
 
-    let force_en = AuditOptions { url: "", keyphrases: [], synonyms: [], lang: "en" }
+    let force_en = AuditOptions { url: "", keyphrases: [], synonyms: [], lang: "en", locations: [], services: [] }
     assert detect_language(es_doc, force_en) == "en"
 
     let no_lang_es = parse_document("<html><body><p>¿Cómo comprar una casa en la ciudad? Además, es muy fácil comparar precios por zona.</p></body></html>", "")

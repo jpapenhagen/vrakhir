@@ -9,6 +9,8 @@ pub struct CheckArgs {
     pub keyphrases: Vec<str>,
     pub keyphrases_raw: str,
     pub synonyms: Vec<str>,
+    pub locations: Vec<str>,
+    pub services: Vec<str>,
     pub lang: str,
     pub format: str,
     pub verbose: bool,
@@ -28,6 +30,8 @@ pub struct CheckArgs {
 pub struct SiteArgs {
     pub target: str,
     pub max_pages: u64,
+    pub locations: Vec<str>,
+    pub services: Vec<str>,
     pub no_link_check: bool,
     pub probe_ai_bots: bool,
     pub format: str,
@@ -93,6 +97,43 @@ priv fn split_csv(raw: str) -> Vec<str> {
     out
 }
 
+priv fn is_two_letter_region_code(s: str) -> bool {
+    let b: [u8] = s
+    if b.len() != 2 {
+        return false
+    }
+    let c0 = b[0]
+    let c1 = b[1]
+    let a0 = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+    let a1 = (c1 >= 65 && c1 <= 90) || (c1 >= 97 && c1 <= 122)
+    a0 && a1
+}
+
+priv fn split_locations_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.trim().is_empty() {
+        return out
+    }
+    let semi_parts = raw.split(";")
+    for sp in semi_parts {
+        let parts = sp.split(",")
+        let n = parts.len()
+        for i in 0..n {
+            let item = parts[i].trim()
+            if item.is_empty() {
+                continue
+            }
+            // Treat trailing 2-letter state/region qualifiers like "Austin, TX" as qualifiers,
+            // not standalone town match targets.
+            if i > 0 && !out.is_empty() && is_two_letter_region_code(item) {
+                continue
+            }
+            out.push(move item)
+        }
+    }
+    out
+}
+
 priv fn validate_format(fmt: str) -> str fails { CliError } {
     let lower = to_ascii_lower(fmt.trim())
     if lower == "compact" || lower == "json" || lower == "markdown" || lower == "md" {
@@ -131,6 +172,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
     let target = ""
     let keyphrases_raw = ""
     let synonyms_raw = ""
+    let locations_raw = ""
+    let services_raw = ""
     let lang = "auto"
     let format = "compact"
     let verbose = false
@@ -155,6 +198,12 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
             i += 2
         } else if a == "--synonyms" {
             synonyms_raw = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--location" || a == "--locations" || a == "--town" {
+            locations_raw = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--service" || a == "--services" {
+            services_raw = next_arg(args, i, a)?
             i += 2
         } else if a == "--lang" {
             lang = validate_lang(next_arg(args, i, a)?)?
@@ -203,6 +252,12 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
         } else if a == "--no-link-check" {
             no_link_check = true
             i += 1
+        } else if a == "--location" || a == "--locations" || a == "--town" {
+            locations_raw = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--service" || a == "--services" {
+            services_raw = next_arg(args, i, a)?
+            i += 2
         } else if a == "--probe-ai-bots" {
             probe_ai_bots = true
             i += 1
@@ -225,6 +280,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
         keyphrases: split_csv(keyphrases_raw),
         keyphrases_raw: keyphrases_raw,
         synonyms: split_csv(synonyms_raw),
+        locations: split_locations_csv(locations_raw),
+        services: split_csv(services_raw),
         lang: lang,
         format: format,
         verbose: verbose,
@@ -245,6 +302,8 @@ priv fn parse_check_args(args: Vec<str>) -> CheckArgs fails { CliError } {
 priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
     let target = ""
     let max_pages: u64 = 25
+    let locations_raw = ""
+    let services_raw = ""
     let no_link_check = false
     let probe_ai_bots = false
     let format = "compact"
@@ -276,6 +335,12 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
         } else if a == "--no-link-check" {
             no_link_check = true
             i += 1
+        } else if a == "--location" || a == "--locations" || a == "--town" {
+            locations_raw = next_arg(args, i, a)?
+            i += 2
+        } else if a == "--service" || a == "--services" {
+            services_raw = next_arg(args, i, a)?
+            i += 2
         } else if a == "--probe-ai-bots" {
             probe_ai_bots = true
             i += 1
@@ -334,6 +399,8 @@ priv fn parse_site_args(args: Vec<str>) -> SiteArgs fails { CliError } {
     SiteArgs {
         target: target,
         max_pages: max_pages,
+        locations: split_locations_csv(locations_raw),
+        services: split_csv(services_raw),
         no_link_check: no_link_check,
         probe_ai_bots: probe_ai_bots,
         format: format,
@@ -562,6 +629,8 @@ pub fn help_text() -> str {
     out.push("CHECK OPTIONS:\n")
     out.push("  --keyphrase \"k1,k2\"    Focus keyphrases (up to 5, comma-separated)\n")
     out.push("  --synonyms \"s1,s2\"     Keyphrase synonyms (comma-separated)\n")
+    out.push("  --location \"t1,t2\"     Local business town/service area(s) for AI-answer checks\n")
+    out.push("  --service \"s1,s2\"      Local business core service(s) for AI-answer checks\n")
     out.push("  --lang en|es|auto      Language for readability & checks (default: auto)\n")
     out.push("  --url <url>            Page or canonical URL for slug & link checks\n")
     out.push("  --format compact|json|markdown  Output format (default: compact)\n")
@@ -578,6 +647,8 @@ pub fn help_text() -> str {
     out.push("  --probe-ai-bots        Probe allowed AI crawler User-Agents for CDN/WAF blocks\n\n")
     out.push("SITE OPTIONS:\n")
     out.push("  --max-pages N          Max pages to audit (default: 25)\n")
+    out.push("  --location \"t1,t2\"     Local business town/service area(s) for AI-answer checks\n")
+    out.push("  --service \"s1,s2\"      Local business core service(s) for AI-answer checks\n")
     out.push("  --no-link-check        Skip extra broken-link, llms.txt, and og:image probes for faster site audits\n")
     out.push("  --probe-ai-bots        Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
     out.push("  --format, --verbose, --errors-only, --top N, --fail-on, --fail-on-regression, --note, --project, --db, --no-save\n\n")
@@ -595,6 +666,8 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("OPTIONS:\n")
         out.push("  --keyphrase \"k1,k2\"             Focus keyphrases (up to 5, comma-separated)\n")
         out.push("  --synonyms \"s1,s2\"              Keyphrase synonyms (comma-separated)\n")
+        out.push("  --location \"t1,t2\"              Local business town/service area(s) (alias: --town)\n")
+        out.push("  --service \"s1,s2\"               Local business core service(s) for AI-answer checks\n")
         out.push("  --lang en|es|auto               Language for readability & checks (default: auto)\n")
         out.push("  --url <url>                     Page or canonical URL for slug & link checks\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
@@ -614,6 +687,8 @@ pub fn subcommand_help_text(cmd: str) -> str {
         out.push("USAGE:\n  vrakhir site <base-url|dir> [options]\n\n")
         out.push("OPTIONS:\n")
         out.push("  --max-pages N                   Max pages to audit (default: 25)\n")
+        out.push("  --location \"t1,t2\"              Local business town/service area(s) (alias: --town)\n")
+        out.push("  --service \"s1,s2\"               Local business core service(s) for AI-answer checks\n")
         out.push("  --no-link-check                 Skip extra broken-link, llms.txt, and og:image probes for faster site audits\n")
         out.push("  --probe-ai-bots                 Probe allowed AI crawler User-Agents for CDN/WAF blocks\n")
         out.push("  --format compact|json|markdown  Output format (default: compact)\n")
@@ -695,6 +770,8 @@ priv fn audit_html_document_with_meta(target: str, html: str, opts: AuditOptions
         keyphrases: opts.keyphrases.clone(),
         synonyms: opts.synonyms.clone(),
         lang: detected_lang.clone(),
+        locations: opts.locations.clone(),
+        services: opts.services.clone(),
     }
 
     let checks: Vec<CheckResult> = Vec.with_capacity(40)
@@ -703,6 +780,8 @@ priv fn audit_html_document_with_meta(target: str, html: str, opts: AuditOptions
         effective_opts.url,
         effective_opts.keyphrases,
         effective_opts.synonyms,
+        effective_opts.locations,
+        effective_opts.services,
         wc,
         parsed.has_img_summary,
         parsed.img_total,
@@ -719,6 +798,8 @@ priv fn audit_html_document_with_meta(target: str, html: str, opts: AuditOptions
         parsed.generic_anchors,
         parsed.h1_text,
         parsed.nav_text,
+        parsed.has_tel_link,
+        false,
     )
     append_checks(mut seo_checks, mut checks)
     let read_checks = run_readability_checks(doc, effective_opts)
@@ -828,12 +909,16 @@ priv struct SitePageInput {
     base_url: str,
     page_url: str,
     check_label: str,
+    locations: Vec<str>,
+    services: Vec<str>,
 }
 
 priv struct SiteFileTask {
     file_path: str,
     page_url: str,
     check_label: str,
+    locations: Vec<str>,
+    services: Vec<str>,
 }
 
 priv struct SitePageAuditResult {
@@ -878,6 +963,8 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         keyphrases: base_opts.keyphrases,
         synonyms: base_opts.synonyms,
         lang: base_opts.lang,
+        locations: input.locations.clone(),
+        services: input.services.clone(),
     }
     let parsed = parse_document_for_audit_summary(input.html, input.base_url, true, false, true)
     let doc = parsed.doc
@@ -888,13 +975,18 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         keyphrases: [],
         synonyms: [],
         lang: plang.clone(),
+        locations: input.locations.clone(),
+        services: input.services.clone(),
     }
+    let skip_local = is_utility_local_path(input.page_url)
     let page_checks: Vec<CheckResult> = Vec.with_capacity(32)
     let seo_checks = run_seo_checks_fast(
         doc,
         eff.url,
         eff.keyphrases,
         eff.synonyms,
+        eff.locations,
+        eff.services,
         wc,
         parsed.has_img_summary,
         parsed.img_total,
@@ -911,6 +1003,8 @@ priv fn audit_site_page_pure(input: SitePageInput) -> SitePageAuditResult {
         parsed.generic_anchors,
         parsed.h1_text,
         parsed.nav_text,
+        parsed.has_tel_link,
+        skip_local,
     )
     prefix_page_checks_move(input.check_label, mut seo_checks, mut page_checks)
     let read_checks = run_readability_checks(doc, eff)
@@ -1007,6 +1101,8 @@ priv fn audit_site_file_pure(task: SiteFileTask) -> SitePageAuditResult needs { 
         base_url: "",
         page_url: task.page_url.clone(),
         check_label: task.check_label.clone(),
+        locations: task.locations.clone(),
+        services: task.services.clone(),
     }
     audit_site_page_pure(page_input)
 }
@@ -1433,6 +1529,8 @@ priv fn run_check_command(cfg: CheckArgs) -> u8 needs { std.sys.Fs, std.sys.Stdi
         keyphrases: cfg.keyphrases.clone(),
         synonyms: cfg.synonyms.clone(),
         lang: cfg.lang.clone(),
+        locations: cfg.locations.clone(),
+        services: cfg.services.clone(),
     }
     let recorded_target = resolve_recorded_target(cfg.target, cfg.url)
     let report = if !is_live_http {
@@ -1738,6 +1836,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                 base_url: effective_page_url.clone(),
                 page_url: page_url.clone(),
                 check_label: page_url.clone(),
+                locations: cfg.locations.clone(),
+                services: cfg.services.clone(),
             }
             let res = audit_site_page_pure(page_input)
             if !lang_set {
@@ -1922,6 +2022,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     file_path: file_path.clone(),
                     page_url: move page_url,
                     check_label: move rel,
+                    locations: cfg.locations.clone(),
+                    services: cfg.services.clone(),
                 })
             }
             let workers: u64 = if tasks.len() < 8 { tasks.len() } else { 8 }
@@ -1961,6 +2063,8 @@ priv fn run_site_command(cfg: SiteArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio,
                     base_url: "",
                     page_url: move page_url,
                     check_label: move rel,
+                    locations: cfg.locations.clone(),
+                    services: cfg.services.clone(),
                 }
                 let summary = audit_site_page(
                     page_input,

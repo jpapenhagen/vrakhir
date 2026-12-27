@@ -287,6 +287,8 @@ test "effects_format_report_json_roundtrip_and_options" {
         keyphrases: ["technical seo"],
         synonyms: ["crawlability"],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let report = audit_html_document("https://example.com/guide", html, opts)
 

@@ -19,6 +19,7 @@ pub struct AuditParsedDoc {
     pub outbound_link_count: u64,
     pub generic_anchors: Vec<str>,
     pub nav_text: str,
+    pub has_tel_link: bool,
 }
 
 @derive(Copy, Eq)
@@ -2394,6 +2395,7 @@ priv fn parse_document_core(
     let internal_link_count: u64 = 0
     let outbound_link_count: u64 = 0
     let generic_anchors: Vec<str> = []
+    let has_tel_link = false
 
     let build_body = need_body_text
     // Single-page check +kp (need_body_text && !need_link_hrefs) pre-sizes to n/3 to avoid regrows;
@@ -2807,6 +2809,9 @@ priv fn parse_document_core(
                                 let non_nav = is_non_navigational_href_bytes(href_b)
                                 link_is_non_nav = non_nav
                                 if non_nav {
+                                    if !has_tel_link && html_starts_with_ascii_ci(href_b, b"tel:") {
+                                        has_tel_link = true
+                                    }
                                     link_href = ""
                                     link_is_external = false
                                     if summary_only {
@@ -2828,6 +2833,9 @@ priv fn parse_document_core(
                             link_rel = ""
                         } else {
                             link_href = decode_span_trimmed(html, hb, ta.a0, mut tag_scratch)
+                            if !has_tel_link && html_starts_with_ascii_ci(link_href, b"tel:") {
+                                has_tel_link = true
+                            }
                             link_is_external = is_external_href_bytes(link_href, base_host)
                             link_is_non_nav = false
                             link_rel = if ta.a1.present {
@@ -3547,6 +3555,7 @@ priv fn parse_document_core(
         outbound_link_count: outbound_link_count,
         generic_anchors: move generic_anchors,
         nav_text: move nav_text,
+        has_tel_link: has_tel_link,
     }
 }
 

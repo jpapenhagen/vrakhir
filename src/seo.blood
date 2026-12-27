@@ -3410,7 +3410,7 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
         if !has_non_empty_field(v, "itemListElement") {
             req.push("itemListElement")
         }
-    } else if schema_type == "Organization" || schema_type == "LocalBusiness" {
+    } else if schema_type == "Organization" {
         if !has_non_empty_field(v, "name") {
             req.push("name")
         }
@@ -3419,6 +3419,23 @@ priv fn validate_entity_fields(v: std.json.Value, schema_type: str, mut missing_
         }
         if !has_non_empty_field(v, "logo") {
             req.push("logo")
+        }
+    } else if is_local_business_schema_type(schema_type) {
+        if !has_non_empty_field(v, "name") {
+            req.push("name")
+        }
+        if !has_non_empty_field(v, "address") {
+            req.push("address")
+        } else if v.get_view("address") is .Some(addr) {
+            if addr.is_object() && !has_non_empty_field(addr, "addressLocality") {
+                req.push("address.addressLocality")
+            }
+        }
+        if !has_non_empty_field(v, "telephone") && !has_non_empty_field(v, "contactPoint") {
+            req.push("telephone")
+        }
+        if !has_non_empty_field(v, "url") {
+            req.push("url")
         }
     } else if schema_type == "Product" {
         if !has_non_empty_field(v, "name") {
@@ -4159,6 +4176,138 @@ priv fn check_entity_content_drift(
     }
 }
 
+priv struct LocalSchemaSignals {
+    has_local_schema: bool,
+    has_telephone: bool,
+    localities: Vec<str>,
+}
+
+priv fn new_local_schema_signals() -> LocalSchemaSignals {
+    LocalSchemaSignals {
+        has_local_schema: false,
+        has_telephone: false,
+        localities: [],
+    }
+}
+
+pub fn is_local_business_schema_type(t: str) -> bool {
+    t == "LocalBusiness"
+        || t == "Plumber"
+        || t == "Electrician"
+        || t == "HVACBusiness"
+        || t == "RoofingContractor"
+        || t == "Locksmith"
+        || t == "HousePainter"
+        || t == "GeneralContractor"
+        || t == "MovingCompany"
+        || t == "HomeAndConstructionBusiness"
+        || t == "AutoRepair"
+        || t == "AutoDealer"
+        || t == "Dentist"
+        || t == "Physician"
+        || t == "MedicalClinic"
+        || t == "Optician"
+        || t == "Pharmacy"
+        || t == "VeterinaryCare"
+        || t == "Hospital"
+        || t == "Attorney"
+        || t == "LegalService"
+        || t == "AccountingService"
+        || t == "Notary"
+        || t == "RealEstateAgent"
+        || t == "InsuranceAgency"
+        || t == "FinancialService"
+        || t == "Restaurant"
+        || t == "Bakery"
+        || t == "BarOrPub"
+        || t == "CafeOrCoffeeShop"
+        || t == "FastFoodRestaurant"
+        || t == "FoodEstablishment"
+        || t == "HairSalon"
+        || t == "BeautySalon"
+        || t == "DaySpa"
+        || t == "NailSalon"
+        || t == "HealthAndBeautyBusiness"
+        || t == "HealthClub"
+        || t == "FitnessCenter"
+        || t == "DryCleaningOrLaundry"
+        || t == "Florist"
+        || t == "HardwareStore"
+        || t == "Store"
+        || t == "LodgingBusiness"
+        || t == "Hotel"
+        || t == "ProfessionalService"
+        || t == "ChildCare"
+        || t == "TravelAgency"
+}
+
+priv fn push_unique_locality(raw: str, mut localities: Vec<str>) {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || localities.len() >= 8 {
+        return
+    }
+    let norm = normalize_for_match(trimmed)
+    if norm.is_empty() {
+        return
+    }
+    for existing in localities {
+        if normalize_for_match(existing) == norm {
+            return
+        }
+    }
+    localities.push(trimmed.clone())
+}
+
+priv fn collect_local_schema_signals(
+    v: std.json.Value,
+    schema_type: str,
+    mut sig: LocalSchemaSignals,
+) {
+    if !is_local_business_schema_type(schema_type) {
+        return
+    }
+    sig.has_local_schema = true
+    if has_non_empty_field(v, "telephone") || has_non_empty_field(v, "contactPoint") {
+        sig.has_telephone = true
+    }
+    if v.get_view("address") is .Some(addr) {
+        if addr.is_object() {
+            if addr.get_view("addressLocality") is .Some(loc_v) {
+                if loc_v.is_str() {
+                    push_unique_locality(loc_v.as_str() ?? "", mut sig.localities)
+                }
+            }
+        }
+    }
+    if v.get_view("areaServed") is .Some(area) {
+        if area.is_str() {
+            push_unique_locality(area.as_str() ?? "", mut sig.localities)
+        } else if area.is_object() {
+            if area.get_view("name") is .Some(nv) {
+                if nv.is_str() {
+                    push_unique_locality(nv.as_str() ?? "", mut sig.localities)
+                }
+            }
+        } else if area.is_array() {
+            let n = area.len()
+            let limit = if n < 5 { n } else { 5 }
+            for i in 0..limit {
+                if area.at_view(i) is .Some(item) {
+                    if item.is_str() {
+                        push_unique_locality(item.as_str() ?? "", mut sig.localities)
+                    } else if item.is_object() {
+                        if item.get_view("name") is .Some(nv) {
+                            if nv.is_str() {
+                                push_unique_locality(nv.as_str() ?? "", mut sig.localities)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn inspect_schema_object(
     doc: HtmlDocument,
     obj: std.json.Value,
@@ -4168,6 +4317,7 @@ priv fn inspect_schema_object(
     mut errors: Vec<str>,
     mut missing_notes: Vec<str>,
     mut content_ctx: SchemaContentContext,
+    mut local_sig: LocalSchemaSignals,
 ) {
     if require_context && !context_mentions_schema_org(obj) {
         errors.push("block #$block_idx missing valid @context (https://schema.org)")
@@ -4189,6 +4339,7 @@ priv fn inspect_schema_object(
                             for t in ntypes {
                                 valid_types.push(t.clone())
                                 validate_entity_fields(node, t, mut missing_notes)
+                                collect_local_schema_signals(node, t, mut local_sig)
                                 check_entity_content_drift(doc, node, t, mut content_ctx)
                             }
                         }
@@ -4208,12 +4359,13 @@ priv fn inspect_schema_object(
         for t in types {
             valid_types.push(t.clone())
             validate_entity_fields(obj, t, mut missing_notes)
+            collect_local_schema_signals(obj, t, mut local_sig)
             check_entity_content_drift(doc, obj, t, mut content_ctx)
         }
     }
 }
 
-priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) {
+priv fn check_json_ld(doc: HtmlDocument, mut out: Vec<CheckResult>) -> LocalSchemaSignals {
     check_json_ld_with_context(doc, "", "", mut out)
 }
 
@@ -4222,7 +4374,8 @@ priv fn check_json_ld_with_context(
     h1_fallback: str,
     nav_text: str,
     mut out: Vec<CheckResult>,
-) {
+) -> LocalSchemaSignals {
+    let local_sig = new_local_schema_signals()
     if doc.json_ld_blocks.is_empty() {
         out.push(make_check(
             "seo-schema-present",
@@ -4232,7 +4385,7 @@ priv fn check_json_ld_with_context(
             "Page does not include any <script type=\"application/ld+json\"> blocks.",
             "Add JSON-LD structured data (e.g. Article, FAQPage, Organization, or BreadcrumbList) with @context https://schema.org.",
         ))
-        return
+        return local_sig
     }
 
     let valid_types: Vec<str> = []
@@ -4259,6 +4412,7 @@ priv fn check_json_ld_with_context(
                 mut parse_or_struct_errors,
                 mut missing_notes,
                 mut content_ctx,
+                mut local_sig,
             )
         } else if val.is_array() {
             let n = val.len()
@@ -4277,6 +4431,7 @@ priv fn check_json_ld_with_context(
                             mut parse_or_struct_errors,
                             mut missing_notes,
                             mut content_ctx,
+                            mut local_sig,
                         )
                     } else {
                         parse_or_struct_errors.push("block #$block_num item [$i] is not a JSON object")
@@ -4359,6 +4514,317 @@ priv fn check_json_ld_with_context(
                 "",
             ))
         }
+    }
+    local_sig
+}
+
+// ============================================================================
+// Local Business AEO Checks (Town + Service + Basics)
+// ============================================================================
+
+pub fn is_utility_local_path(url: str) -> bool {
+    if url.is_empty() {
+        return false
+    }
+    let path = normalize_site_path(url)
+    let lower = to_ascii_lower(path)
+    // Strip trailing .html or .htm for local directory audits
+    let clean = if lower.ends_with(".html") {
+        lower[0..(lower.len() - 5)].clone()
+    } else if lower.ends_with(".htm") {
+        lower[0..(lower.len() - 4)].clone()
+    } else {
+        lower
+    }
+    let seg = if clean.ends_with("/") && clean.len() > 1 {
+        clean[0..(clean.len() - 1)].clone()
+    } else {
+        clean
+    }
+    let last_slash: u64 = 0
+    let sb: [u8] = seg
+    let sn = sb.len()
+    for i in 0..sn {
+        if sb[i] == 47 {
+            last_slash = i + 1
+        }
+    }
+    let leaf = if last_slash < sn { seg[last_slash..sn].clone() } else { "" }
+    leaf == "privacy"
+        || leaf == "privacy-policy"
+        || leaf == "terms"
+        || leaf == "terms-of-service"
+        || leaf == "terms-and-conditions"
+        || leaf == "cookies"
+        || leaf == "cookie-policy"
+        || leaf == "legal"
+        || leaf == "disclaimer"
+        || leaf == "404"
+        || leaf == "sitemap"
+        || leaf == "login"
+        || leaf == "signin"
+        || leaf == "signup"
+        || leaf == "register"
+        || leaf == "cart"
+        || leaf == "checkout"
+        || leaf == "account"
+        || leaf == "careers"
+        || leaf == "jobs"
+        || leaf == "aviso-legal"
+        || leaf == "privacidad"
+        || leaf == "politica-de-privacidad"
+        || leaf == "terminos"
+        || leaf == "terminos-y-condiciones"
+}
+
+priv fn norm_contains_any_location(norm_text: str, locs_norm: Vec<str>) -> bool {
+    if norm_text.is_empty() || locs_norm.is_empty() {
+        return false
+    }
+    for loc in locs_norm {
+        if !loc.is_empty() && count_phrase_occurrences(norm_text, loc) > 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn norm_contains_any_service(norm_text: str, svcs: Vec<PreparedTerm>) -> bool {
+    if norm_text.is_empty() || svcs.is_empty() {
+        return false
+    }
+    for svc in svcs {
+        if norm_contains_prepared_term(norm_text, svc) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn doc_has_tel_link(doc: HtmlDocument, parsed_has_tel: bool) -> bool {
+    if parsed_has_tel {
+        return true
+    }
+    for link in doc.links {
+        let lower = to_ascii_lower(link.href.trim())
+        if lower.starts_with("tel:") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn check_local_business_aeo(
+    doc: HtmlDocument,
+    title_norm_opt: str,
+    h1_fallback: str,
+    locations_raw: Vec<str>,
+    services_raw: Vec<str>,
+    parsed_has_tel: bool,
+    local_sig: LocalSchemaSignals,
+    skip_local: bool,
+    mut out: Vec<CheckResult>,
+) {
+    if skip_local {
+        return
+    }
+    let has_explicit_loc = !locations_raw.is_empty()
+    let has_explicit_svc = !services_raw.is_empty()
+    let has_explicit = has_explicit_loc || has_explicit_svc
+    let inferred_from_schema = !has_explicit && !local_sig.localities.is_empty()
+    if !has_explicit && !inferred_from_schema {
+        return
+    }
+
+    let eff_locs_raw: Vec<str> = if has_explicit_loc {
+        locations_raw.clone()
+    } else if inferred_from_schema {
+        local_sig.localities.clone()
+    } else {
+        []
+    }
+
+    let eff_locs_norm: Vec<str> = Vec.with_capacity(eff_locs_raw.len())
+    for loc in eff_locs_raw {
+        let n = normalize_for_match(loc)
+        if !n.is_empty() {
+            eff_locs_norm.push(move n)
+        }
+    }
+    let svcs_prepared = if has_explicit_svc { prepare_terms(services_raw) } else { [] }
+    if eff_locs_norm.is_empty() && svcs_prepared.is_empty() {
+        return
+    }
+
+    let t_norm = if !title_norm_opt.is_empty() {
+        title_norm_opt.clone()
+    } else {
+        normalize_for_match(doc.title)
+    }
+
+    let check_loc = !eff_locs_norm.is_empty()
+    let check_svc = !svcs_prepared.is_empty()
+    let loc_in_title = if check_loc { norm_contains_any_location(t_norm, eff_locs_norm) } else { true }
+    let svc_in_title = if check_svc { norm_contains_any_service(t_norm, svcs_prepared) } else { true }
+
+    let loc_label = std.text.join(eff_locs_raw, ", ")
+    let svc_label = std.text.join(services_raw, ", ")
+    let first_loc = if !eff_locs_raw.is_empty() { eff_locs_raw[0].clone() } else { "" }
+    let first_svc = if !services_raw.is_empty() { services_raw[0].clone() } else { "" }
+
+    // 1. Plain warning when a local business page is missing the town and/or service in <title>
+    if check_loc && check_svc {
+        if loc_in_title && svc_in_title {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Good,
+                "Title includes local business town and service",
+                "<title> includes both the target location ($loc_label) and service ($svc_label) for local AI answers.",
+                "",
+            ))
+        } else if !loc_in_title && !svc_in_title {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Warning,
+                "Local business title missing town and service",
+                "<title> does not mention target town ($loc_label) or service ($svc_label) that AI answers need.",
+                "Include the town (e.g. '$first_loc') and core service (e.g. '$first_svc') in <title>.",
+            ))
+        } else if !loc_in_title {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Warning,
+                "Local business title missing town/location",
+                "<title> mentions the service but is missing target location ($loc_label).",
+                "Add the town or service area (e.g. '$first_loc') to <title> so AI answers can match local queries.",
+            ))
+        } else {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Warning,
+                "Local business title missing service",
+                "<title> mentions the location but is missing target service ($svc_label).",
+                "Include the core service (e.g. '$first_svc') in <title> so AI answers clearly identify what you offer.",
+            ))
+        }
+    } else if check_loc {
+        let src_note = if inferred_from_schema { " (from LocalBusiness JSON-LD)" } else { "" }
+        if loc_in_title {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Good,
+                "Title includes local business town",
+                "<title> includes target location ($loc_label)$src_note for local AI answers.",
+                "",
+            ))
+        } else {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Warning,
+                "Local business title missing town/location",
+                "<title> is missing target location ($loc_label)$src_note that local AI answers rely on.",
+                "Add the town or service area (e.g. '$first_loc') to <title>.",
+            ))
+        }
+    } else if check_svc {
+        if svc_in_title {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Good,
+                "Title includes core service",
+                "<title> includes target service ($svc_label) for AI answers.",
+                "",
+            ))
+        } else {
+            out.push(make_check(
+                "aeo-local-title",
+                Category.Aeo,
+                Severity.Warning,
+                "Local business title missing service",
+                "<title> is missing target service ($svc_label) that AI answers rely on.",
+                "Include the core service (e.g. '$first_svc') in <title>.",
+            ))
+        }
+    }
+
+    // 2. Local business AI-answer basics (H1/intro, LocalBusiness JSON-LD, phone contact)
+    if !has_explicit {
+        return
+    }
+
+    let eff_h1 = if !h1_fallback.is_empty() {
+        h1_fallback.clone()
+    } else {
+        let found_h1 = ""
+        for h in doc.headings {
+            if h.level == 1 {
+                found_h1 = h.text.clone()
+                break
+            }
+        }
+        found_h1
+    }
+    let h1_norm = normalize_for_match(eff_h1)
+    let intro_norm = if !doc.paragraphs.is_empty() {
+        normalize_for_match(doc.paragraphs[0])
+    } else {
+        ""
+    }
+
+    let loc_in_h1_or_intro = !check_loc
+        || norm_contains_any_location(h1_norm, eff_locs_norm)
+        || norm_contains_any_location(intro_norm, eff_locs_norm)
+    let svc_in_h1_or_intro = !check_svc
+        || norm_contains_any_service(h1_norm, svcs_prepared)
+        || norm_contains_any_service(intro_norm, svcs_prepared)
+    let has_phone = local_sig.has_telephone || doc_has_tel_link(doc, parsed_has_tel)
+
+    let missing: Vec<str> = []
+    let fixes: Vec<str> = []
+    if !loc_in_h1_or_intro {
+        missing.push("town ($first_loc) in H1 or opening paragraph")
+        fixes.push("mention '$first_loc' in your H1 or opening paragraph")
+    }
+    if !svc_in_h1_or_intro {
+        missing.push("service ($first_svc) in H1 or opening paragraph")
+        fixes.push("state '$first_svc' clearly in your H1 or opening paragraph")
+    }
+    if !local_sig.has_local_schema {
+        missing.push("LocalBusiness JSON-LD schema")
+        fixes.push("add LocalBusiness JSON-LD with name, address.addressLocality, telephone, and url")
+    }
+    if !has_phone {
+        missing.push("phone contact (tel: link or schema telephone)")
+        fixes.push("add a clickable <a href=\"tel:...\"> link and telephone in LocalBusiness JSON-LD")
+    }
+
+    if missing.is_empty() {
+        out.push(make_check(
+            "aeo-local-basics",
+            Category.Aeo,
+            Severity.Good,
+            "Local business AI-answer basics present",
+            "Page includes town/service in H1 or intro, LocalBusiness JSON-LD schema, and phone contact.",
+            "",
+        ))
+    } else {
+        let missing_str = std.text.join(missing, "; ")
+        let fix_str = std.text.join(fixes, "; ")
+        out.push(make_check(
+            "aeo-local-basics",
+            Category.Aeo,
+            Severity.Warning,
+            "Local business page missing AI-answer basics",
+            "Missing local basics: $missing_str.",
+            "Update the page to: $fix_str.",
+        ))
     }
 }
 
@@ -4551,6 +5017,8 @@ pub fn run_seo_checks_fast(
     base_url: str,
     keyphrases_raw: Vec<str>,
     synonyms_raw: Vec<str>,
+    locations_raw: Vec<str>,
+    services_raw: Vec<str>,
     body_word_count: u64,
     has_img_summary: bool,
     img_total: u64,
@@ -4567,6 +5035,8 @@ pub fn run_seo_checks_fast(
     generic_anchors: Vec<str>,
     h1_text: str,
     nav_text: str,
+    has_tel_link: bool,
+    skip_local: bool,
 ) -> Vec<CheckResult> {
     let _ = sub_count
     let out: Vec<CheckResult> = Vec.with_capacity(28)
@@ -4575,6 +5045,8 @@ pub fn run_seo_checks_fast(
         keyphrases: keyphrases_raw.clone(),
         synonyms: synonyms_raw.clone(),
         lang: "",
+        locations: locations_raw.clone(),
+        services: services_raw.clone(),
     }
     let raw_keyphrases = if keyphrases_raw.is_empty() { [] } else { collect_keyphrases(opts) }
     let raw_synonyms = if synonyms_raw.is_empty() { [] } else { collect_synonyms(opts) }
@@ -4622,7 +5094,18 @@ pub fn run_seo_checks_fast(
         check_links(doc, mut out)
     }
     check_technical_and_social(doc, base_url, mut out)
-    check_json_ld_with_context(doc, h1_text, nav_text, mut out)
+    let local_sig = check_json_ld_with_context(doc, h1_text, nav_text, mut out)
+    check_local_business_aeo(
+        doc,
+        title_norm,
+        h1_text,
+        locations_raw,
+        services_raw,
+        has_tel_link,
+        local_sig,
+        skip_local,
+        mut out,
+    )
 
     out
 }
@@ -4663,7 +5146,18 @@ pub fn run_seo_checks_with_word_count(doc: HtmlDocument, opts: AuditOptions, wor
     check_images(doc, keyphrases, synonyms, matcher, mut out)
     check_links(doc, mut out)
     check_technical_and_social(doc, opts.url, mut out)
-    check_json_ld(doc, mut out)
+    let local_sig = check_json_ld(doc, mut out)
+    check_local_business_aeo(
+        doc,
+        title_norm,
+        "",
+        opts.locations,
+        opts.services,
+        false,
+        local_sig,
+        false,
+        mut out,
+    )
 
     out
 }

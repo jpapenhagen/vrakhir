@@ -138,6 +138,8 @@ test "cli_format_compact_json_markdown_and_diff" {
         keyphrases: ["technical seo"],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let report = audit_html_document("good.html", sample_good_html(), opts)
     assert(report.word_count > 30)
@@ -808,6 +810,8 @@ test "cli_canonical_mismatch_flags_scheme_host_path_and_skips_local_files" {
         keyphrases: [],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let rep_match = audit_html_document("good.html", html, opts_match)
     let has_mismatch_ok = false
@@ -823,6 +827,8 @@ test "cli_canonical_mismatch_flags_scheme_host_path_and_skips_local_files" {
         keyphrases: [],
         synonyms: [],
         lang: "en",
+        locations: [],
+        services: [],
     }
     let rep_diff = audit_html_document("good.html", html, opts_diff)
     let found_mismatch = false
@@ -1060,4 +1066,142 @@ test "cli_audit_html_document_schema_drift_without_keyphrase_and_nav_breadcrumbs
         }
     }
     assert(found_drift)
+}
+
+test "cli_parse_local_business_flags_on_check_and_site" {
+    // "Austin, TX" should drop trailing 2-letter region code so "Dallas, TX" does not falsely match
+    let c1 = parse_cli_args([
+        "check",
+        "index.html",
+        "--location",
+        "Austin, TX",
+        "--service",
+        "emergency plumbing, drain cleaning",
+    ])?
+    match c1 {
+        CliCommand.Check(cfg) => {
+            assert(cfg.locations.len() == 1)
+            assert(cfg.locations[0] == "Austin")
+            assert(cfg.services.len() == 2)
+            assert(cfg.services[0] == "emergency plumbing")
+            assert(cfg.services[1] == "drain cleaning")
+        },
+        _ => assert(false),
+    }
+
+    // Semicolon-separated multi-town with state qualifiers + --town / --services aliases on site
+    let s1 = parse_cli_args([
+        "site",
+        "./dist",
+        "--town",
+        "Austin, TX; Round Rock, TX",
+        "--services",
+        "roof repair",
+    ])?
+    match s1 {
+        CliCommand.Site(cfg) => {
+            assert(cfg.locations.len() == 2)
+            assert(cfg.locations[0] == "Austin")
+            assert(cfg.locations[1] == "Round Rock")
+            assert(cfg.services.len() == 1)
+            assert(cfg.services[0] == "roof repair")
+        },
+        _ => assert(false),
+    }
+
+    // Standalone 2-letter city code like "LA" is kept
+    let c2 = parse_cli_args(["check", "index.html", "--location", "LA"])?
+    match c2 {
+        CliCommand.Check(cfg) => {
+            assert(cfg.locations.len() == 1)
+            assert(cfg.locations[0] == "LA")
+        },
+        _ => assert(false),
+    }
+}
+
+test "cli_local_business_json_and_compact_output_end_to_end" {
+    // Page in Dallas, TX checked against Austin, TX must warn (proving TX was not treated as a town)
+    let html = """
+        <!DOCTYPE html><html lang="en"><head>
+        <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Joe's Plumbing Services in Dallas, TX</title>
+        <meta name="description" content="Trusted plumbing services for homes and businesses.">
+        </head><body>
+        <h1>Joe's Plumbing</h1>
+        <p>We provide fast residential plumbing repairs every day of the week.</p>
+        </body></html>
+        """
+    let opts = AuditOptions {
+        url: "https://example.com/",
+        keyphrases: [],
+        synonyms: [],
+        lang: "en",
+        locations: split_locations_csv("Austin, TX"),
+        services: ["plumbing"],
+    }
+    let report = audit_html_document("local.html", html, opts)
+
+    let json_str = format_report(report, "json", false)
+    let decoded = std.json.decode<AuditReport>(json_str)?
+    let found_title_warn = false
+    let found_basics_warn = false
+    for c in decoded.checks {
+        if c.id == "aeo-local-title" {
+            found_title_warn = true
+            assert(c.category == "aeo")
+            assert(c.severity == "warning")
+            assert(c.detail.contains("Austin"))
+        }
+        if c.id == "aeo-local-basics" {
+            found_basics_warn = true
+            assert(c.category == "aeo")
+            assert(c.severity == "warning")
+            assert(c.detail.contains("LocalBusiness JSON-LD"))
+        }
+    }
+    assert(found_title_warn)
+    assert(found_basics_warn)
+
+    let compact = format_report(report, "compact", false)
+    assert(compact.contains("aeo-local-title"))
+    assert(compact.contains("aeo-local-basics"))
+    assert(compact.contains("Austin"))
+}
+
+test "cli_site_local_business_flags_service_pages_and_skips_utility_pages" {
+    let svc_input = SitePageInput {
+        html: "<html lang=\"en\"><head><title>Our Services</title></head><body><h1>Services</h1><p>We help people.</p></body></html>",
+        base_url: "",
+        page_url: "/services.html",
+        check_label: "services.html",
+        locations: ["Austin"],
+        services: ["emergency plumbing"],
+    }
+    let svc_res = audit_site_page_pure(svc_input)
+    let svc_has_local = false
+    for c in svc_res.checks {
+        if c.id == "services.html:aeo-local-title" {
+            svc_has_local = true
+            assert(c.severity == "warning")
+        }
+    }
+    assert(svc_has_local)
+
+    let privacy_input = SitePageInput {
+        html: "<html lang=\"en\"><head><title>Privacy Policy</title></head><body><h1>Privacy Policy</h1><p>We respect your privacy.</p></body></html>",
+        base_url: "",
+        page_url: "/privacy-policy.html",
+        check_label: "privacy-policy.html",
+        locations: ["Austin"],
+        services: ["emergency plumbing"],
+    }
+    let privacy_res = audit_site_page_pure(privacy_input)
+    let privacy_has_local = false
+    for c in privacy_res.checks {
+        if c.id.contains("aeo-local-") {
+            privacy_has_local = true
+        }
+    }
+    assert(!privacy_has_local)
 }
