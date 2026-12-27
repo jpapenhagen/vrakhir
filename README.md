@@ -96,6 +96,10 @@ For SEO, readability, or AEO work, run `vrakhir`:
 - Check the printed delta to confirm scores improved with no regressions.
 ```
 
+## Contributing
+
+Feel free to open an issue for bug reports, false positives, or feature requests. Please note that we do not accept pull requests on this repository.
+
 ## Exit Codes
 
 - `0`: OK
