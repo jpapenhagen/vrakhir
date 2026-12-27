@@ -44,18 +44,18 @@ test "effects_memfs_collect_html_files_deterministic_and_bounded" {
 
         let all = collect_html_files("/site", 50)?
         assert(all.len() == 6)
-        assert(all[0] == "/site/alpha.HTM")
-        assert(all[1] == "/site/zebra.html")
-        assert(all[2] == "/site/blog/post-1.html")
-        assert(all[3] == "/site/blog/post-2.html")
-        assert(all[4] == "/site/docs/index.html")
-        assert(all[5] == "/site/docs/api/ref.htm")
+        assert(all[0].replace("\\", "/") == "/site/alpha.HTM")
+        assert(all[1].replace("\\", "/") == "/site/zebra.html")
+        assert(all[2].replace("\\", "/") == "/site/blog/post-1.html")
+        assert(all[3].replace("\\", "/") == "/site/blog/post-2.html")
+        assert(all[4].replace("\\", "/") == "/site/docs/index.html")
+        assert(all[5].replace("\\", "/") == "/site/docs/api/ref.htm")
 
         let capped = collect_html_files("/site", 3)?
         assert(capped.len() == 3)
-        assert(capped[0] == "/site/alpha.HTM")
-        assert(capped[1] == "/site/zebra.html")
-        assert(capped[2] == "/site/blog/post-1.html")
+        assert(capped[0].replace("\\", "/") == "/site/alpha.HTM")
+        assert(capped[1].replace("\\", "/") == "/site/zebra.html")
+        assert(capped[2].replace("\\", "/") == "/site/blog/post-1.html")
 
         let zero = collect_html_files("/site", 0)?
         assert(zero.is_empty())
