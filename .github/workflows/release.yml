@@ -32,8 +32,8 @@ jobs:
           - os: ubuntu-24.04-arm
             target: linux-arm64
             blood_cpu: generic
-          - os: macos-15
-            target: macos-arm64
+          - os: windows-latest
+            target: windows-x86_64
             blood_cpu: ""
 
     steps:
@@ -50,10 +50,29 @@ jobs:
             sudo apt-get install -y clang lld sqlite3
           fi
 
-      - name: Install Blood
+      - name: Ensure Windows build and test dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command sqlite3 -ErrorAction SilentlyContinue)) {
+            choco install sqlite -y --no-progress
+          }
+
+      - name: Install Blood (Linux)
+        if: runner.os == 'Linux'
         run: |
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile $script
+          & $script
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$env:USERPROFILE\.blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Run tests
         env:
@@ -63,20 +82,28 @@ jobs:
           blood --version
           blood test
 
-      - name: Build release binary
+      - name: Build release binary (Linux)
+        if: runner.os == 'Linux'
         env:
           BLOOD_CPU: ${{ matrix.blood_cpu }}
           BLOOD_TOOLCHAIN_AUTO: "1"
         run: |
           blood build --release --opt 3 --lto full -o vrakhir
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            strip vrakhir
-          elif [ "${{ runner.os }}" = "macOS" ]; then
-            strip -x vrakhir
-          fi
+          strip vrakhir
           ./vrakhir --version
 
-      - name: Package tarball
+      - name: Build release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BLOOD_CPU: ${{ matrix.blood_cpu }}
+          BLOOD_TOOLCHAIN_AUTO: "1"
+        run: |
+          blood build --release --opt 3 --lto full -o vrakhir.exe
+          .\vrakhir.exe --version
+
+      - name: Package tarball (Linux)
+        if: runner.os == 'Linux'
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           TARGET: ${{ matrix.target }}
@@ -84,6 +111,17 @@ jobs:
           ARCHIVE="vrakhir-${RELEASE_TAG}-${TARGET}.tar.gz"
           tar -czf "$ARCHIVE" vrakhir README.md LICENSE
           echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Package zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $archive = "vrakhir-$($env:RELEASE_TAG)-$($env:TARGET).zip"
+          Compress-Archive -Path vrakhir.exe, README.md, LICENSE -DestinationPath $archive -Force
+          "ARCHIVE=$archive" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -111,8 +149,10 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist
+        shell: bash
         run: |
-          sha256sum vrakhir-*.tar.gz > SHA256SUMS.txt
+          shopt -s nullglob
+          sha256sum vrakhir-*.tar.gz vrakhir-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Extract release notes
@@ -139,15 +179,18 @@ jobs:
 
       - name: Create or update GitHub Release
         working-directory: dist
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          shopt -s nullglob
+          ASSETS=(vrakhir-*.tar.gz vrakhir-*.zip SHA256SUMS.txt)
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" vrakhir-*.tar.gz SHA256SUMS.txt --clobber
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${ASSETS[@]}" --clobber
             gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file RELEASE_NOTES.md
           else
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" vrakhir-*.tar.gz SHA256SUMS.txt \
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${ASSETS[@]}" \
               --title "vrakhir ${RELEASE_TAG}" \
               --notes-file RELEASE_NOTES.md
           fi

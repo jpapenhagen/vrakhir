@@ -154,12 +154,20 @@ pub fn fetch_url(url: str) -> str needs { std.sys.Process } fails { FetchError }
     resp.body
 }
 
+priv fn null_device() -> str {
+    if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        "NUL"
+    } else {
+        "/dev/null"
+    }
+}
+
 pub fn probe_http_status(url: str) -> u64 needs { std.sys.Process } {
     let cmd = std.sys.command("curl")
     std.sys.arg(mut cmd, "-sS")
     std.sys.arg(mut cmd, "-L")
     std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, "/dev/null")
+    std.sys.arg(mut cmd, null_device())
     std.sys.arg(mut cmd, "-w")
     std.sys.arg(mut cmd, "%{http_code}")
     std.sys.arg(mut cmd, "--max-time")
@@ -238,7 +246,7 @@ pub fn probe_http_meta_batch(urls: Vec<str>) -> Map<str, HttpProbeMeta> needs { 
     std.sys.arg(mut cmd, "%{url}\t%{http_code}\t%{num_redirects}\t%{url_effective}\n")
     for u in urls {
         std.sys.arg(mut cmd, "-o")
-        std.sys.arg(mut cmd, "/dev/null")
+        std.sys.arg(mut cmd, null_device())
         std.sys.arg(mut cmd, u)
     }
     let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
@@ -301,7 +309,7 @@ pub fn probe_ai_bots_parallel(url: str, bots: Vec<str>) -> Vec<BotProbeResult> n
         std.sys.arg(mut cmd, "-A")
         std.sys.arg(mut cmd, bot)
         std.sys.arg(mut cmd, "-o")
-        std.sys.arg(mut cmd, "/dev/null")
+        std.sys.arg(mut cmd, null_device())
         std.sys.arg(mut cmd, "-w")
         std.sys.arg(mut cmd, "${bot}\t%{http_code}\t%header{cf-mitigated}\n")
         std.sys.arg(mut cmd, url)
@@ -363,7 +371,7 @@ pub fn probe_http_statuses_batch(urls: Vec<str>) -> Map<str, u64> needs { std.sy
     std.sys.arg(mut cmd, "%{url}\t%{http_code}\n")
     for u in urls {
         std.sys.arg(mut cmd, "-o")
-        std.sys.arg(mut cmd, "/dev/null")
+        std.sys.arg(mut cmd, null_device())
         std.sys.arg(mut cmd, u)
     }
     let stdout = try { std.sys.Process.run(cmd)?.stdout } catch {
@@ -509,7 +517,7 @@ pub fn probe_markdown_twin(url: str) -> bool needs { std.sys.Process } {
     std.sys.arg(mut cmd, "-H")
     std.sys.arg(mut cmd, "Accept: text/markdown")
     std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, "/dev/null")
+    std.sys.arg(mut cmd, null_device())
     std.sys.arg(mut cmd, "-w")
     std.sys.arg(mut cmd, "%{http_code}\n%{content_type}")
     std.sys.arg(mut cmd, "--max-time")

@@ -32,7 +32,7 @@ Because a single-page check takes ~0.6 ms and a 30-page site audit finishes in ~
 
 ## Install
 
-Install a prebuilt native binary (Linux x86_64, Linux arm64, or macOS arm64). Only `curl` and `sqlite3` are needed at runtime (no Blood toolchain required):
+Install a prebuilt native binary (Linux x86_64, Linux arm64, or Windows x86_64). Only `curl` and `sqlite3` are needed at runtime (no Blood toolchain required):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sergiotapia/vrakhir/master/install.sh | sh
