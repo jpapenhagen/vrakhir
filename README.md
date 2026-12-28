@@ -4,6 +4,14 @@
 
 It replaces Yoast SEO (and similar WordPress plugins) without WordPress and without a $118/yr subscription. Point it at a local HTML file, a live URL, stdin, or an entire site. It gives your agent exact scores, the issues that actually matter, and a concrete `fix:` line for each one.
 
+## How to use
+
+Paste this into your AI of choice:
+
+```
+Please use this https://github.com/sergiotapia/vrakhir to review my project's SEO and AEO. Fix any flagged issues.
+```
+
 ## What vrakhir checks
 
 - **Search and social previews:** Checks your `<title>` length and pixel width, meta description, canonical URL (including self-canonical mismatches via `seo-canonical-mismatch` and live canonical target redirects/404s via `seo-canonical-target`), `noindex` accidents, mobile `viewport`, `charset`, `hreflang`, and Open Graph / Twitter cards (flagging relative image URLs and broken live `og:image` targets via `seo-og-image-status`).
