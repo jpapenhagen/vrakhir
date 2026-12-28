@@ -414,3 +414,22 @@ test "evaluate_llms_links_health reports healthy, redirecting, and broken llms.t
     assert unreachable.severity == "error"
     assert unreachable.detail.contains("unreachable")
 }
+
+test "run_page_aeo_checks supports German question headings without question mark" {
+    let html = """
+<html lang="de">
+<body>
+  <h1>Preisübersicht für Wohnungen</h1>
+  <h2>Wie berechnet man den Preis</h2>
+  <p>Für die Berechnung brauchst du drei Angaben: die Größe der Wohnung, den Zustand der Böden und die Entfernung zum Stadtzentrum. Mit diesen Daten erhältst du einen ersten Preis innerhalb weniger Minuten und kannst Angebote sicher vergleichen.</p>
+  <h2>Was kostet ein gutes Angebot</h2>
+  <p>Ein gutes Angebot nennt den Endpreis ohne versteckte Kosten und erklärt jede Position klar und nachvollziehbar. Vergleiche deshalb immer den Gesamtpreis statt nur den niedrigsten Einzelwert aus der Übersichtstabelle.</p>
+</body>
+</html>
+"""
+    let doc = parse_document(html, "https://example.com/preise")
+    let checks = run_page_aeo_checks(doc)
+
+    let da = find_aeo_check(checks, "aeo-direct-answers")
+    assert da is .Some(c) && c.severity == "good"
+}

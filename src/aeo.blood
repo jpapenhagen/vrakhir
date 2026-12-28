@@ -61,6 +61,15 @@ priv fn is_question_heading(text: str) -> bool {
             || aeo_starts_with_ascii_ci(b, start, end, "where ")
             || aeo_starts_with_ascii_ci(b, start, end, "who ")
             || aeo_starts_with_ascii_ci(b, start, end, "which ")
+            || aeo_starts_with_ascii_ci(b, start, end, "wie ")
+            || aeo_starts_with_ascii_ci(b, start, end, "was ")
+            || aeo_starts_with_ascii_ci(b, start, end, "warum ")
+            || aeo_starts_with_ascii_ci(b, start, end, "wann ")
+            || aeo_starts_with_ascii_ci(b, start, end, "wo ")
+            || aeo_starts_with_ascii_ci(b, start, end, "wer ")
+            || aeo_starts_with_ascii_ci(b, start, end, "welche ")
+            || aeo_starts_with_ascii_ci(b, start, end, "wieso ")
+            || aeo_starts_with_ascii_ci(b, start, end, "weshalb ")
     } else if c0 == 99 {
         // 'c'
         aeo_starts_with_ascii_ci(b, start, end, "can ")
@@ -807,7 +816,7 @@ pub fn run_page_aeo_checks_fast(
             Severity.Error,
             "Missing <html lang> attribute",
             "The <html> tag does not declare a lang attribute.",
-            "Add lang=\"en\" or lang=\"es\" (or regional code like es-MX) to the <html> element.",
+            "Add lang=\"en\", lang=\"es\", or lang=\"de\" (or regional code like es-MX or de-DE) to the <html> element.",
         ))
     }
 
