@@ -8,9 +8,7 @@ It replaces Yoast SEO (and similar WordPress plugins) without WordPress and with
 
 Paste this into your AI of choice:
 
-```
-Please use this https://github.com/sergiotapia/vrakhir to review my project's SEO and AEO. Fix any flagged issues.
-```
+> Please use this https://github.com/sergiotapia/vrakhir to review my project's SEO and AEO. Fix any flagged issues.
 
 ## What vrakhir checks
 
